@@ -1,69 +1,89 @@
 use crate::shared::Point;
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM},
-        UI::Input::*,
+        Foundation::{HWND, LPARAM, POINT},
+        UI::{
+            Input::*,
+            WindowsAndMessaging::{GetCursorPos, RI_MOUSE_WHEEL},
+        },
     },
     core::Result,
 };
-
-pub(super) enum Motion {
-    Relative(Point),
-    Absolute,
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MouseSample {
+    pub moved: bool,
+    pub wheel: i32,
 }
-pub(super) struct RelativeMouse {
-    pub position: Point,
+struct PointerTracker {
+    last_position: Point,
 }
-impl RelativeMouse {
-    pub fn new(window: HWND, position: Point) -> Result<Self> {
-        let device = RAWINPUTDEVICE {
-            usUsagePage: 1,
-            usUsage: 2,
-            dwFlags: RAWINPUTDEVICE_FLAGS(0),
-            hwndTarget: window,
-        };
-        // SAFETY: receive foreground mouse input only for this owned window, during capture.
+impl PointerTracker {
+    fn observe(&mut self, point: Point) -> bool {
+        let changed = self.last_position != point;
+        self.last_position = point;
+        changed
+    }
+}
+/// Foreground-only registration. No capture, cursor lock, background sink or hook.
+pub(super) struct ForegroundMouse {
+    tracker: PointerTracker,
+}
+impl ForegroundMouse {
+    pub fn new(window: HWND) -> Result<Self> {
+        let mut point = POINT::default();
+        // SAFETY: the registration targets an owned window; the point is a valid output buffer.
         unsafe {
-            RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32)?;
+            GetCursorPos(&mut point)?;
+            RegisterRawInputDevices(
+                &[RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: 2,
+                    dwFlags: RAWINPUTDEVICE_FLAGS(0),
+                    hwndTarget: window,
+                }],
+                std::mem::size_of::<RAWINPUTDEVICE>() as u32,
+            )?;
         }
-        Ok(Self { position })
+        Ok(Self {
+            tracker: PointerTracker {
+                last_position: Point::new(point.x as f32, point.y as f32),
+            },
+        })
     }
-    pub fn advance(&mut self, delta: Point, scale: f32) -> Point {
-        self.position.x += delta.x / scale;
-        self.position.y += delta.y / scale;
-        self.position
+    pub fn observe(&mut self, point: Point) -> bool {
+        self.tracker.observe(point)
     }
 }
-impl Drop for RelativeMouse {
+impl Drop for ForegroundMouse {
     fn drop(&mut self) {
-        let device = RAWINPUTDEVICE {
-            usUsagePage: 1,
-            usUsage: 2,
-            dwFlags: RIDEV_REMOVE,
-            hwndTarget: HWND::default(),
-        };
-        // SAFETY: this guard owns the process's temporary mouse registration; REMOVE requires a null target.
+        // SAFETY: this guard owns the process's mouse registration; REMOVE requires a null target.
         unsafe {
-            let _ =
-                RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+            let _ = RegisterRawInputDevices(
+                &[RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: 2,
+                    dwFlags: RIDEV_REMOVE,
+                    hwndTarget: HWND::default(),
+                }],
+                std::mem::size_of::<RAWINPUTDEVICE>() as u32,
+            );
         }
     }
 }
-pub(super) fn read(lp: LPARAM) -> Option<Motion> {
+pub(super) fn read(lp: LPARAM) -> Option<MouseSample> {
     let mut raw = RAWINPUT::default();
     let mut size = std::mem::size_of::<RAWINPUT>() as u32;
-    // SAFETY: WM_INPUT supplies a valid packet handle. The stack buffer is aligned and bounded;
-    // only the mouse union member is read after checking its header type and returned length.
+    // SAFETY: WM_INPUT provides a live packet; inspect the mouse union only after checking its type.
     unsafe {
-        let read = GetRawInputData(
+        let count = GetRawInputData(
             HRAWINPUT(lp.0 as *mut _),
             RID_INPUT,
             Some((&mut raw as *mut RAWINPUT).cast()),
             &mut size,
             std::mem::size_of::<RAWINPUTHEADER>() as u32,
         );
-        if read == u32::MAX
-            || read
+        if count == u32::MAX
+            || count
                 < std::mem::size_of::<RAWINPUTHEADER>() as u32
                     + std::mem::size_of::<RAWMOUSE>() as u32
             || raw.header.dwType != RIM_TYPEMOUSE.0
@@ -71,13 +91,28 @@ pub(super) fn read(lp: LPARAM) -> Option<Motion> {
             return None;
         }
         let mouse = raw.data.mouse;
-        if mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 != 0 {
-            Some(Motion::Absolute)
-        } else {
-            Some(Motion::Relative(Point::new(
-                mouse.lLastX as f32,
-                mouse.lLastY as f32,
-            )))
-        }
+        Some(MouseSample {
+            moved: mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 != 0
+                || mouse.lLastX != 0
+                || mouse.lLastY != 0,
+            wheel: if mouse.Anonymous.Anonymous.usButtonFlags & RI_MOUSE_WHEEL as u16 != 0 {
+                mouse.Anonymous.Anonymous.usButtonData as i16 as i32
+            } else {
+                0
+            },
+        })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stationary_pointer_does_not_override_keyboard_aim() {
+        let mut mouse = PointerTracker {
+            last_position: Point::new(100.0, 200.0),
+        };
+        assert!(!mouse.observe(Point::new(100.0, 200.0)));
+        assert!(mouse.observe(Point::new(101.0, 200.0)));
+        assert!(!mouse.observe(Point::new(101.0, 200.0)));
     }
 }

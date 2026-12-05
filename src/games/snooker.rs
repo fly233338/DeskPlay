@@ -5,7 +5,6 @@ use crate::shared::{GameKey, Icon, Point, Primitive};
 use spin::Spin;
 use std::sync::Arc;
 const MAX_SPEED: f32 = 1050.0;
-const MAX_PULL: f32 = 168.0;
 const FRICTION: f32 = 95.0;
 const COLORS: [u32; 8] = [
     0xfff4f4f5, 0xffdf424c, 0xffeccb48, 0xff51a876, 0xff966440, 0xff498bda, 0xffe78bba, 0xff17171d,
@@ -33,16 +32,14 @@ pub struct Game {
     dimensions: (f32, f32),
     spots: Vec<Point>,
     target: Target,
-    adjusting_power: bool,
     aim_point: Point,
-    pull: f32,
-    power_before_drag: f32,
+    aim_dirty: bool,
+    power: f32,
     tip: f32,
     held: [bool; 6],
     held_time: f32,
     spin: Spin,
     hud_dirty: bool,
-    start: Point,
     accumulator: f32,
     snapshot: Option<Snapshot>,
     first: Option<u8>,
@@ -89,16 +86,14 @@ impl Game {
             foul_penalty: false,
             dimensions: (w, h),
             target: Target::Red,
-            adjusting_power: false,
             aim_point,
-            pull: 0.0,
-            power_before_drag: 0.0,
+            aim_dirty: false,
+            power: 0.0,
             tip: 0.0,
             held: [false; 6],
             held_time: 0.0,
             spin: Spin::default(),
             hud_dirty: true,
-            start: Point::default(),
             accumulator: 0.0,
             snapshot: None,
             first: None,
@@ -156,16 +151,14 @@ impl Game {
         self.accumulator = 0.0;
     }
     pub fn cancel(&mut self) -> bool {
-        let changed = self.adjusting_power;
-        if self.adjusting_power {
-            self.pull = self.power_before_drag;
-        }
-        self.adjusting_power = false;
+        let changed = self.held.iter().any(|&v| v);
+        self.clear_keys();
         changed
     }
     fn clear_keys(&mut self) {
         self.held = [false; 6];
         self.held_time = 0.0;
+        self.aim_dirty = false;
     }
     pub fn focus(&mut self, focused: bool) {
         if !focused {
@@ -176,7 +169,7 @@ impl Game {
     pub fn needs_tick(&self) -> bool {
         self.moving()
             || (self.target != Target::Done
-                && (self.adjusting_power || self.held[..4].iter().any(|&v| v)))
+                && (self.aim_dirty || self.held[..4].iter().any(|&v| v)))
     }
     fn adjust_keys(&mut self, move_step: f32, tip_step: f32) {
         let dx = i32::from(self.held[1]) - i32::from(self.held[0]);
@@ -228,7 +221,7 @@ impl Game {
         }
     }
     pub fn movable_icons(&self) -> Vec<crate::shared::placement::MovableIcon> {
-        if self.moving() || self.adjusting_power {
+        if self.moving() {
             return vec![];
         }
         self.balls
@@ -243,7 +236,7 @@ impl Game {
             .collect()
     }
     pub fn place_icon(&mut self, id: usize, point: Point) -> bool {
-        if self.moving() || self.adjusting_power || self.balls.get(id).is_none_or(|b| !b.live) {
+        if self.moving() || self.balls.get(id).is_none_or(|b| !b.live) {
             return false;
         }
         let r = self.radius;
@@ -270,24 +263,28 @@ impl Game {
             ball.v = Point::default();
         }
     }
-    pub fn begin(&mut self, p: Point) -> bool {
-        if self.moving() || self.target == Target::Done || p.distance(self.balls[0].p) > self.radius
-        {
-            return false;
-        }
-        self.start = p;
-        self.hud_dirty = true;
-        self.power_before_drag = self.pull;
-        self.pull = 0.0;
-        self.adjusting_power = true;
-        true
+    pub fn begin(&mut self, _: Point) -> bool {
+        false
     }
     pub fn aim(&mut self, p: Point) -> bool {
-        if self.adjusting_power {
-            let pull = self.start.distance(p).min(MAX_PULL);
-            self.pull = pull;
+        if self.moving() || self.target == Target::Done {
+            return false;
         }
-        // Mouse samples change force only; the timer limits expensive preview redraws.
+        let point = Point::new(
+            p.x.clamp(self.area.left, self.area.right),
+            p.y.clamp(self.area.top, self.area.bottom),
+        );
+        self.aim_dirty |= point != self.aim_point;
+        self.aim_point = point;
+        false
+    }
+    pub fn wheel(&mut self, delta: i32) -> bool {
+        if self.moving() || self.target == Target::Done {
+            return false;
+        }
+        let power = (self.power + delta as f32 / 120.0 * 0.05).clamp(0.0, 1.0);
+        self.aim_dirty |= power != self.power;
+        self.power = power;
         false
     }
     fn velocity(&self) -> Point {
@@ -298,22 +295,20 @@ impl Game {
         if distance < 0.01 {
             Point::default()
         } else {
-            let speed = self.pull / MAX_PULL * MAX_SPEED;
+            let speed = self.power * MAX_SPEED;
             Point::new(dx / distance * speed, dy / distance * speed)
         }
     }
-    pub fn release(&mut self) {
-        self.adjusting_power = false;
-    }
+    pub fn release(&mut self) {}
     fn shoot(&mut self) {
         if self.moving()
             || self.target == Target::Done
-            || self.pull <= 0.0
+            || self.power <= 0.0
             || speed(self.velocity()) < 0.01
         {
             return;
         }
-        self.adjusting_power = false;
+        self.aim_dirty = false;
         self.snapshot = Some(Snapshot {
             balls: self.balls.clone(),
             score: self.score,
@@ -343,7 +338,9 @@ impl Game {
     }
     pub fn update(&mut self, elapsed: f32) {
         if !self.moving() {
-            if self.target != Target::Done && self.held[..4].iter().any(|&v| v) {
+            self.aim_dirty = false;
+            if self.target != Target::Done && (self.aim_dirty || self.held[..4].iter().any(|&v| v))
+            {
                 let dt = elapsed.clamp(0.0, 0.05);
                 self.held_time += dt;
                 if self.held_time > 0.2 {
@@ -809,28 +806,33 @@ fn dashed(out: &mut Vec<Primitive>, from: Point, to: Point) {
 mod tests {
     use super::*;
     #[test]
-    fn precise_keys_mouse_power_space_and_undo_are_independent() {
+    fn wheel_and_mouse_keyboard_aim_preserve_shoot_undo_and_tip_controls() {
         let mut g = Game::new(1280.0, 720.0);
         g.score = 8;
-        let original = g.aim_point;
+        g.aim(Point::new(900.0, 350.0));
+        assert!(g.needs_tick());
         g.key(GameKey::Left, true);
         g.key(GameKey::Left, false);
-        assert_eq!(g.aim_point.x, original.x - 0.25);
-        assert_eq!(g.aim_point.y, original.y);
+        assert_eq!(g.aim_point, Point::new(899.75, 350.0));
         let point = g.aim_point;
+        g.wheel(60);
+        assert!((g.power - 0.025).abs() < 0.00001);
+        g.wheel(60);
+        assert!((g.power - 0.05).abs() < 0.00001);
+        g.wheel(-30);
+        assert!((g.power - 0.0375).abs() < 0.00001);
+        assert_eq!(g.aim_point, point);
+        g.wheel(120000);
+        assert_eq!(g.power, 1.0);
+        g.wheel(-120000);
+        assert_eq!(g.power, 0.0);
         g.key(GameKey::Shift, true);
         g.key(GameKey::Up, true);
-        g.update(0.05);
         g.key(GameKey::Up, false);
         g.key(GameKey::Shift, false);
         assert_eq!(g.aim_point, point);
         assert!(g.tip > 0.0);
-        let cue = g.balls[0].p;
-        g.begin(cue);
-        g.aim(Point::new(cue.x + 90.0, cue.y));
-        g.release();
-        assert_eq!(g.aim_point, point);
-        assert!((g.pull - 90.0).abs() < 0.001);
+        g.wheel(1200);
         assert!(!g.moving());
         let snapshot = g
             .balls
@@ -840,10 +842,10 @@ mod tests {
         g.key(GameKey::Space, true);
         assert!(g.moving());
         g.update(0.05);
-        g.key(GameKey::Space, true);
-        assert!(g.moving());
-        g.balls[1].live = false;
-        g.potted.push(1);
+        let power = g.power;
+        assert!(!g.wheel(120));
+        assert!(!g.aim(Point::new(30.0, 40.0)));
+        assert_eq!(g.power, power);
         g.key(GameKey::Space, false);
         g.key(GameKey::Space, true);
         assert!(!g.moving());
@@ -855,15 +857,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             snapshot
         );
-        assert_eq!(g.aim_point, point);
-        assert!((g.pull - 90.0).abs() < 0.001);
-        g.key(GameKey::Space, false);
         g.key(GameKey::Right, true);
         g.focus(false);
         assert!(!g.needs_tick());
-        g.pull = 1.0;
-        g.key(GameKey::Space, true);
-        assert!(g.moving(), "Explicit Space must allow a gentle shot");
+        assert_eq!(g.power, power);
     }
     #[test]
     fn follow_and_draw_change_the_real_cue_path_after_a_ball_collision() {
@@ -875,7 +872,7 @@ mod tests {
             g.balls[0] = Ball::new(Point::new(200.0, 360.0));
             g.balls[1] = Ball::new(Point::new(350.0, 360.0));
             g.aim_point = Point::new(1000.0, 360.0);
-            g.pull = 80.0;
+            g.power = 80.0 / 168.0;
             g.tip = tip;
             g.shoot();
             let mut reversed = false;
@@ -926,8 +923,7 @@ mod tests {
             }
         }
         let original = g.balls[0].p;
-        assert!(g.begin(original));
-        g.aim(Point::new(original.x - 80., original.y));
+        g.power = 80.0 / 168.0;
         g.release();
         g.shoot();
         g.update(0.1);
@@ -946,8 +942,8 @@ mod tests {
                     .any(|p| matches!(p,Primitive::Text{text,..} if text=="Colour"))
             );
             let cue = g.balls[0].p;
-            assert!(g.begin(cue));
-            g.aim(Point::new(cue.x - 50.0, cue.y));
+            g.aim(Point::new(cue.x + 200.0, cue.y));
+            g.power = 50.0 / 168.0;
             g.release();
             g.shoot();
             g.first = Some(Game::value(index));
@@ -1084,8 +1080,7 @@ mod tests {
             let cue = Point::new(200.0, 360.0);
             g.aim_point = Point::new(1000.0, 360.0);
             assert!(g.place_icon(0, cue));
-            g.begin(cue);
-            g.aim(Point::new(cue.x - pull, cue.y));
+            g.power = pull / 168.0;
             g.release();
             g.shoot();
             for _ in 0..360 {
@@ -1102,7 +1097,7 @@ mod tests {
             (displaced, distance)
         };
         let gentle = spread(112.0);
-        let strong = spread(MAX_PULL);
+        let strong = spread(168.0);
         assert!(strong.0 >= 8, "Only {} reds dispersed", strong.0);
         assert!(
             strong.1 > gentle.1 * 1.15,
@@ -1120,11 +1115,10 @@ mod tests {
         g.balls[0] = Ball::new(Point::new(200.0, 300.0));
         g.aim_point = Point::new(1000.0, 300.0);
         g.balls[1] = Ball::new(Point::new(350.0, 300.0));
-        assert!(g.begin(g.balls[0].p));
-        g.aim(Point::new(190.0, 300.0));
+        g.power = 10.0 / 168.0;
         let mut short = vec![];
         g.preview(&mut short);
-        g.aim(Point::new(200.0 - MAX_PULL, 300.0));
+        g.power = 1.0;
         let mut long = vec![];
         g.preview(&mut long);
         assert!(long.len() > short.len());
@@ -1144,7 +1138,6 @@ mod tests {
         assert!(g.balls[0].v.distance(hit.end.v) < 0.01);
         assert!(g.balls[1].v.distance(hit.other.unwrap().1.v) < 0.01);
         g.hide();
-        g.begin(g.balls[0].p);
         g.aim_line = false;
         assert!(!g.objects(&[], Language::English).iter().any(|p| matches!(
             p,
@@ -1167,7 +1160,6 @@ mod tests {
         g.balls[0] = Ball::new(Point::new(200.0, 300.0));
         g.aim_point = Point::new(1000.0, 300.0);
         g.balls[1] = Ball::new(Point::new(850.0, 300.0));
-        g.begin(g.balls[0].p);
         let endpoint = |out: &[Primitive]| {
             out.iter()
                 .filter_map(|p| {
@@ -1179,21 +1171,21 @@ mod tests {
                 })
                 .fold(0.0_f32, f32::max)
         };
-        g.aim(Point::new(150.0, 300.0));
+        g.power = 50.0 / 168.0;
         let mut low = vec![];
         g.preview(&mut low);
         assert!(
             endpoint(&low) < 810.0,
             "weak shot must not invent an impact"
         );
-        g.aim(Point::new(125.0, 300.0));
+        g.power = 75.0 / 168.0;
         let mut medium = vec![];
         g.preview(&mut medium);
         assert!(
             endpoint(&medium) > 850.0,
             "guide should reach the far ball and show its path"
         );
-        g.aim(Point::new(200.0 - MAX_PULL, 300.0));
+        g.power = 1.0;
         let mut high = vec![];
         g.preview(&mut high);
         assert!(
@@ -1217,21 +1209,15 @@ mod tests {
         assert_eq!(g.score, 8);
         assert_eq!(g.target, target);
         for (at, delta) in [
-            (Point::new(g.radius, 300.0), Point::new(-MAX_PULL, 0.0)),
-            (
-                Point::new(1280.0 - g.radius, 300.0),
-                Point::new(MAX_PULL, 0.0),
-            ),
-            (Point::new(500.0, g.radius), Point::new(0.0, -MAX_PULL)),
-            (
-                Point::new(500.0, 720.0 - g.radius),
-                Point::new(0.0, MAX_PULL),
-            ),
+            (Point::new(g.radius, 300.0), Point::new(-168.0, 0.0)),
+            (Point::new(1280.0 - g.radius, 300.0), Point::new(168.0, 0.0)),
+            (Point::new(500.0, g.radius), Point::new(0.0, -168.0)),
+            (Point::new(500.0, 720.0 - g.radius), Point::new(0.0, 168.0)),
         ] {
             g.cancel();
             assert!(g.place_icon(0, at));
-            assert!(g.begin(at));
-            g.aim(Point::new(at.x + delta.x, at.y + delta.y));
+            g.aim(Point::new(at.x - delta.x, at.y - delta.y));
+            g.wheel(2400);
             assert!((speed(g.velocity()) - MAX_SPEED).abs() < 0.01);
         }
     }

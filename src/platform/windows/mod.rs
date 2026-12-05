@@ -53,6 +53,8 @@ const EXIT_SHORTCUT: Shortcut = Shortcut {
 const EVENTS_READY: u32 = WM_APP + 3;
 
 pub enum Event {
+    ExternalFocus,
+    AimInput { position: Option<Point>, wheel: i32 },
     PauseToggle,
     Resume,
     GameSettings,
@@ -87,7 +89,7 @@ enum NativeEvent {
     Toggle,
     Hide,
     Mouse(u32, POINT),
-    RawMotion(input::Motion),
+    RawMouse(input::MouseSample, POINT),
     Key(GameKey, bool),
     GameFocus(bool),
     Cancel,
@@ -107,6 +109,8 @@ enum NativeEvent {
 }
 
 thread_local! {
+    static EXTERNAL_FOCUS:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
+    static AIM_MOUSE_ENABLED:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
     static PAUSE_WINDOW:std::cell::Cell<HWND>=const {std::cell::Cell::new(HWND(std::ptr::null_mut()))};
     static STATUS_TEXT:std::cell::Cell<Text>=const {std::cell::Cell::new(Text::Ready)};
     static GAME_KEYS: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
@@ -253,13 +257,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
         }
         WM_HOTKEY if wp.0 == 1 || wp.0 == 2 => enqueue(NativeEvent::Toggle),
         WM_INPUT => {
-            if let Some(motion) = input::read(lp) {
-                enqueue(NativeEvent::RawMotion(motion));
+            if AIM_MOUSE_ENABLED.with(|v| v.get())
+                && let Some(sample) = input::read(lp)
+            {
+                let mut point = POINT::default();
+                if unsafe { GetCursorPos(&mut point) }.is_ok() {
+                    enqueue(NativeEvent::RawMouse(sample, point));
+                }
             }
             // DefWindowProc releases the foreground raw-input packet's native resources.
             return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP if is_layer => {
+            if message == WM_MOUSEMOVE && AIM_MOUSE_ENABLED.with(|v| v.get()) {
+                return LRESULT(0);
+            }
             let mut point = POINT {
                 x: lp.0 as u16 as i16 as i32,
                 y: (lp.0 >> 16) as u16 as i16 as i32,
@@ -271,7 +283,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             enqueue(NativeEvent::Mouse(message, point));
         }
         WM_RBUTTONDOWN | WM_CAPTURECHANGED | WM_CANCELMODE => enqueue(NativeEvent::Cancel),
-        WM_SETFOCUS | WM_KILLFOCUS if is_layer && GAME_KEYS.with(|v| v.get()) => {
+        WM_SETFOCUS | WM_KILLFOCUS if LAYERS.with(|v| v.get()[0]) == hwnd => {
+            if message == WM_KILLFOCUS {
+                AIM_MOUSE_ENABLED.with(|v| v.set(false));
+                EVENTS.with_borrow_mut(|q| {
+                    q.retain(|e| {
+                        !matches!(
+                            e,
+                            NativeEvent::Key(..)
+                                | NativeEvent::RawMouse(..)
+                                | NativeEvent::Mouse(..)
+                        )
+                    })
+                });
+            }
             enqueue(NativeEvent::GameFocus(message == WM_SETFOCUS))
         }
         WM_KEYDOWN | WM_KEYUP
@@ -343,15 +368,36 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
     LRESULT(0)
 }
 
+fn is_desktop_window(hwnd: HWND) -> bool {
+    let mut name = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut name) };
+    matches!(
+        String::from_utf16_lossy(&name[..len as usize]).as_str(),
+        "Progman" | "WorkerW"
+    )
+}
+fn external_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid != unsafe { GetCurrentProcessId() } && !is_desktop_window(hwnd)
+}
 unsafe extern "system" fn foreground_event(
     _: HWINEVENTHOOK,
     _: u32,
-    _: HWND,
+    hwnd: HWND,
     _: i32,
     _: i32,
     _: u32,
     _: u32,
 ) {
+    if external_window(hwnd) {
+        EXTERNAL_FOCUS.with(|v| v.set(true));
+    }
     queue_layers();
 }
 
@@ -488,7 +534,8 @@ pub struct Platform {
     timer: bool,
     actor_uploaded: bool,
     actor_clip: Option<RECT>,
-    relative_mouse: RefCell<Option<input::RelativeMouse>>,
+    aim_mouse: RefCell<Option<input::ForegroundMouse>>,
+    controls_enabled: bool,
     layer_positions: [Option<Point>; 3],
 }
 
@@ -792,7 +839,8 @@ impl Platform {
                 timer: false,
                 actor_uploaded: false,
                 actor_clip: None,
-                relative_mouse: RefCell::new(None),
+                aim_mouse: RefCell::new(None),
+                controls_enabled: false,
                 layer_positions: [None; 3],
             };
             if show_panel {
@@ -1123,19 +1171,69 @@ impl Platform {
             let _ = SetFocus(Some(self.actor.0));
         }
     }
-    pub fn capture_relative(&self, point: Point) -> bool {
-        self.relative_mouse.borrow_mut().take();
-        match input::RelativeMouse::new(self.actor.0, point) {
-            Ok(mouse) => {
-                self.relative_mouse.replace(Some(mouse));
-                self.capture();
-                true
-            }
-            Err(_) => false,
+    pub fn controls_enabled(&mut self, enabled: bool) {
+        if self.controls_enabled != enabled {
+            self.discard_game_input();
+        }
+        self.controls_enabled = enabled;
+        if !enabled {
+            self.aim_mouse.borrow_mut().take();
+            AIM_MOUSE_ENABLED.with(|v| v.set(false));
         }
     }
+    fn discard_game_input(&self) {
+        EVENTS.with_borrow_mut(|queue| {
+            queue.retain(|event| {
+                !matches!(
+                    event,
+                    NativeEvent::Key(..) | NativeEvent::Mouse(..) | NativeEvent::RawMouse(..)
+                )
+            })
+        });
+    }
+    pub fn input_foreground(&self) -> bool {
+        self.controls_enabled && unsafe { GetForegroundWindow() } == self.actor.0
+    }
+    pub fn external_foreground(&self) -> bool {
+        external_window(unsafe { GetForegroundWindow() })
+    }
+    pub fn aim_mouse(&self, enabled: bool) -> Result<()> {
+        let enabled = enabled && self.input_foreground();
+        if enabled && self.aim_mouse.borrow().is_none() {
+            EVENTS.with_borrow_mut(|queue| {
+                queue.retain(|event| {
+                    !matches!(
+                        event,
+                        NativeEvent::RawMouse(..) | NativeEvent::Mouse(WM_MOUSEMOVE, _)
+                    )
+                })
+            });
+            self.aim_mouse
+                .replace(Some(input::ForegroundMouse::new(self.actor.0)?));
+        } else if !enabled {
+            self.aim_mouse.borrow_mut().take();
+        }
+        AIM_MOUSE_ENABLED.with(|v| v.set(enabled));
+        Ok(())
+    }
+    fn pointer_on_playground(&self, p: POINT) -> bool {
+        if p.x < self.area.rect.left
+            || p.x >= self.area.rect.right
+            || p.y < self.area.rect.top
+            || p.y >= self.area.rect.bottom
+        {
+            return false;
+        }
+        let root = unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) };
+        self.playground_window(root)
+    }
+    fn playground_window(&self, root: HWND) -> bool {
+        root == self.actor.0
+            || root == self.scenery.0
+            || root == self.preview.0
+            || is_desktop_window(root)
+    }
     pub fn release_capture(&self) {
-        self.relative_mouse.borrow_mut().take();
         unsafe {
             if GetCapture() == self.actor.0 {
                 let _ = ReleaseCapture();
@@ -1159,6 +1257,7 @@ impl Platform {
         Ok(())
     }
     pub fn hide(&mut self) {
+        self.controls_enabled(false);
         self.moving_sprites = None;
         if let Some(menu) = &mut self.pause_menu {
             menu.hide();
@@ -1352,7 +1451,7 @@ impl Platform {
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
-                if message.message == WM_INPUT && self.relative_mouse.borrow().is_some() {
+                if message.message == WM_INPUT && self.aim_mouse.borrow().is_some() {
                     // Batch motion without bypassing button, hotkey or cancellation messages.
                     // Wake messages carry no action; draining them avoids one render per raw packet.
                     for _ in 0..64 {
@@ -1377,6 +1476,10 @@ impl Platform {
     fn pending_event(&mut self) -> Option<Event> {
         if QUIT_REQUESTED.with(|v| v.get()) {
             return Some(Event::Quit);
+        }
+        if EXTERNAL_FOCUS.with(|v| v.replace(false)) {
+            self.controls_enabled(false);
+            return Some(Event::ExternalFocus);
         }
         while let Some(event) = EVENTS.with_borrow_mut(|q| q.pop_front()) {
             return Some(match event {
@@ -1515,8 +1618,19 @@ impl Platform {
                 NativeEvent::Command(_) => continue,
                 NativeEvent::Suspend(value) => Event::Suspend(value),
                 NativeEvent::Restart => Event::Restart,
-                NativeEvent::Key(key, down) => Event::Key(key, down),
-                NativeEvent::GameFocus(focused) => Event::GameFocus(focused),
+                NativeEvent::Key(key, down) => {
+                    if !self.input_foreground() {
+                        continue;
+                    }
+                    Event::Key(key, down)
+                }
+                NativeEvent::GameFocus(focused) => {
+                    if !focused {
+                        self.aim_mouse.borrow_mut().take();
+                        AIM_MOUSE_ENABLED.with(|v| v.set(false));
+                    }
+                    Event::GameFocus(focused)
+                }
                 NativeEvent::Cancel => Event::Cancel,
                 NativeEvent::Tick => Event::Tick,
                 NativeEvent::Foreground => Event::Foreground,
@@ -1529,57 +1643,50 @@ impl Platform {
                     }
                     Err(_) => continue,
                 },
-                NativeEvent::RawMotion(motion) => {
-                    if self.relative_mouse.borrow().is_none() {
+                NativeEvent::RawMouse(mut sample, mut cursor) => {
+                    EVENTS.with_borrow_mut(|queue| {
+                        while let Some(NativeEvent::RawMouse(next, point)) = queue.front() {
+                            sample.moved |= next.moved;
+                            sample.wheel = sample.wheel.saturating_add(next.wheel);
+                            cursor = *point;
+                            queue.pop_front();
+                        }
+                    });
+                    if !self.input_foreground() || self.aim_mouse.borrow().is_none() {
                         continue;
                     }
-                    match motion {
-                        input::Motion::Relative(mut delta) => {
-                            EVENTS.with_borrow_mut(|queue| {
-                                loop {
-                                    match queue.front() {
-                                        Some(NativeEvent::RawMotion(input::Motion::Relative(
-                                            p,
-                                        ))) => {
-                                            delta.x += p.x;
-                                            delta.y += p.y;
-                                            queue.pop_front();
-                                        }
-                                        Some(NativeEvent::Mouse(WM_MOUSEMOVE, _)) => {
-                                            queue.pop_front();
-                                        }
-                                        _ => break,
-                                    }
-                                }
-                            });
-                            let position = self
-                                .relative_mouse
-                                .borrow_mut()
-                                .as_mut()
-                                .map(|mouse| mouse.advance(delta, self.area.scale));
-                            if let Some(p) = position {
-                                return Some(Event::Move(p));
-                            }
-                        }
-                        input::Motion::Absolute => {
-                            self.relative_mouse.borrow_mut().take();
-                        }
+                    let point = Point::new(cursor.x as f32, cursor.y as f32);
+                    let changed = self.aim_mouse.borrow_mut().as_mut().unwrap().observe(point);
+                    if !self.pointer_on_playground(cursor) {
+                        continue;
                     }
-                    continue;
+                    let position = if sample.moved && changed {
+                        Some(Point::new(
+                            (cursor.x - self.area.rect.left) as f32 / self.area.scale,
+                            (cursor.y - self.area.rect.top) as f32 / self.area.scale,
+                        ))
+                    } else {
+                        None
+                    };
+                    if position.is_none() && sample.wheel == 0 {
+                        continue;
+                    }
+                    Event::AimInput {
+                        position,
+                        wheel: sample.wheel,
+                    }
                 }
                 NativeEvent::Mouse(message, p) => {
-                    let mut point = Point::new(
+                    if !self.input_foreground() {
+                        continue;
+                    }
+                    if message == WM_MOUSEMOVE && self.aim_mouse.borrow().is_some() {
+                        continue;
+                    }
+                    let point = Point::new(
                         (p.x - self.area.rect.left) as f32 / self.area.scale,
                         (p.y - self.area.rect.top) as f32 / self.area.scale,
                     );
-                    if let Some(mouse) = self.relative_mouse.borrow().as_ref() {
-                        if message == WM_MOUSEMOVE {
-                            continue;
-                        }
-                        if message == WM_LBUTTONUP {
-                            point = mouse.position;
-                        }
-                    }
                     match message {
                         WM_LBUTTONDBLCLK => Event::DoubleDown(point),
                         WM_LBUTTONDOWN => Event::Down(point),

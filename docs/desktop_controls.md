@@ -173,3 +173,12 @@ A separate 28 by 28 native gear sits 16 logical pixels inside the work area's up
 Validation for this iteration is intentionally limited to core gameplay/lifecycle tests, a small native pause-control routing test, formatting, Clippy and the release build. Real feel and visual acceptance are left to the user; no broad settings/DPI or performance tuning run is claimed.
 
 For this iteration, the running executable locked target/release/deskplay.exe. The new acceptance build is target/next-build/release/deskplay.exe; neither the running previous build nor the project-root DeskPlay.exe was overwritten. Exit the previous instance before opening this build.
+
+
+## Wheel aiming and external-app pause
+
+Snooker now uses actual mouse position plus arrow-key fine adjustment, with wheel power (5% per notch, fractional deltas supported). The old captured relative-drag force path is removed. Pointer tracking starts from the current cursor on focus/resume, so stationary input does not undo keyboard adjustments. Double-click icon placement keeps its existing captured drag; it temporarily disables free aiming.
+
+Switching to an external foreground application pauses every active game without rolling the session back. Returning does not resume automatically: use Continue or Play on the current game. DeskPlay's own launcher/settings/menu windows do not count as an external application. A foreground callback latches external switches, including quick switches back; the application also checks current foreground state before dispatch. Pending game input is discarded on deactivation and rechecked against pause/foreground eligibility. Pausing clears held keys, releases capture and unregisters the foreground mouse device. No global mouse hook or background raw-input sink is used.
+
+Validation is restricted to the input/rules checks and one native queued-input isolation test. Real Alt+Tab/hover-scroll behavior is left to user acceptance; no broad settings or performance test run is claimed for this adjustment.

@@ -174,8 +174,12 @@ impl Game {
             _ => {}
         }
     }
-    fn relative_aim(&self) -> bool {
-        matches!(self, Self::Snooker(_))
+    fn wheel(&mut self, delta: i32) -> bool {
+        if let Self::Snooker(g) = self {
+            g.wheel(delta)
+        } else {
+            false
+        }
     }
     fn begin(&mut self, p: Point) -> bool {
         match self {
@@ -296,11 +300,22 @@ impl App {
         }
     }
 
+    fn pause_if_external(&mut self, platform: &mut Platform, external: bool) -> bool {
+        if external && self.active && !self.suspended && !self.paused {
+            self.pause(platform, true);
+            true
+        } else {
+            false
+        }
+    }
     fn pause(&mut self, platform: &mut Platform, paused: bool) {
         if !self.active {
             return;
         }
         self.paused = paused;
+        if paused {
+            platform.controls_enabled(false);
+        }
         self.cancel_placement();
         self.game.cancel();
         self.game.focus(!paused);
@@ -349,15 +364,7 @@ impl App {
     }
     fn begin_input(&mut self, p: Point, platform: &mut Platform) {
         if self.game.begin(p) {
-            if self.game.relative_aim() {
-                if !platform.capture_relative(p) {
-                    self.game.cancel();
-                    platform.release_capture();
-                    platform.status(Text::MouseUnavailable);
-                }
-            } else {
-                platform.capture();
-            }
+            platform.capture();
         }
     }
     fn hide(&mut self, platform: &mut Platform) {
@@ -438,7 +445,25 @@ pub fn run() -> windows::core::Result<()> {
         let event = platform.next_event()?;
         let mut redraw = false;
         let mut restack = false;
+        let external = matches!(event, Event::ExternalFocus) || platform.external_foreground();
+        if app.pause_if_external(&mut platform, external) {
+            redraw = true;
+            restack = true;
+        }
         match event {
+            Event::ExternalFocus => {}
+            Event::AimInput { position, wheel }
+                if app.active
+                    && !app.suspended
+                    && !app.paused
+                    && app.placement.is_none()
+                    && platform.input_foreground() =>
+            {
+                if let Some(p) = position {
+                    redraw |= app.game.aim(p);
+                }
+                redraw |= app.game.wheel(wheel);
+            }
             Event::Quit => break,
             Event::LanguageChanged => {
                 app.invalidate();
@@ -490,7 +515,9 @@ pub fn run() -> windows::core::Result<()> {
                 app.invalidate();
                 redraw = true;
             }
-            Event::Key(key, down) if app.active && !app.suspended && !app.paused => {
+            Event::Key(key, down)
+                if app.active && !app.suspended && !app.paused && platform.input_foreground() =>
+            {
                 app.game.key(key, down);
                 if down && key == GameKey::Space && app.game.selection() == Selection::Snooker {
                     platform.release_capture();
@@ -500,16 +527,14 @@ pub fn run() -> windows::core::Result<()> {
             }
             Event::GameFocus(focused) if app.active && !app.suspended && !app.paused => {
                 app.game.focus(focused);
+                if !focused {
+                    app.cancel_placement();
+                    app.game.cancel();
+                    platform.release_capture();
+                }
                 redraw = true;
             }
             Event::Foreground if app.active && !app.suspended => {
-                if !platform.desktop_available() {
-                    app.cancel_placement();
-                    app.game.focus(false);
-                    app.game.cancel();
-                    platform.release_capture();
-                    redraw = true;
-                }
                 restack = true;
             }
             Event::Suspend(suspended) => {
@@ -596,15 +621,19 @@ pub fn run() -> windows::core::Result<()> {
             Event::Move(p) if app.active && !app.suspended && !app.paused => {
                 redraw = if let Some(drag) = &app.placement {
                     app.game.place_icon(drag.id, drag.position(p))
-                } else {
+                } else if app.game.selection() != Selection::Snooker {
                     app.game.aim(p)
+                } else {
+                    false
                 };
             }
             Event::Up(p) if app.active && !app.suspended && !app.paused => {
                 if let Some(drag) = app.placement.take() {
                     app.game.place_icon(drag.id, drag.position(p));
                 } else {
-                    app.game.aim(p);
+                    if app.game.selection() != Selection::Snooker {
+                        app.game.aim(p);
+                    }
                     app.game.release();
                 }
                 app.scene_dirty = true;
@@ -655,6 +684,15 @@ pub fn run() -> windows::core::Result<()> {
                 }
             }
         }
+        let enabled = app.active && !app.suspended && !app.paused;
+        platform.controls_enabled(enabled);
+        let snooker =
+            matches!(&app.game,Game::Snooker(g) if !g.moving()) && app.placement.is_none();
+        if platform.aim_mouse(enabled && snooker).is_err() {
+            app.pause(&mut platform, true);
+            platform.status(Text::MouseUnavailable);
+            redraw = true;
+        }
         app.game.configure(app.configuration);
         let next_tick = app.active && !app.suspended && !app.paused && app.game.needs_tick();
         if next_tick && !ticking {
@@ -704,8 +742,8 @@ mod tests {
         };
         if let Game::Snooker(g) = &mut app.game {
             let p = g.balls[0].p;
-            g.begin(p);
-            g.aim(Point::new(p.x - 140.0, p.y));
+            g.aim(Point::new(p.x + 500.0, p.y));
+            g.wheel(2000);
             g.release();
             g.key(GameKey::Space, true);
             g.update(0.05);
@@ -722,8 +760,11 @@ mod tests {
                 && app.selection == Selection::Blocks
                 && app.game.selection() == Selection::Snooker
         );
-        app.pause(&mut platform, true);
+        assert!(!app.pause_if_external(&mut platform, false));
+        assert!(app.pause_if_external(&mut platform, true));
         assert!(app.paused && app.game.needs_tick());
+        assert!(!app.pause_if_external(&mut platform, false));
+        assert!(app.paused);
         app.pause(&mut platform, false);
         if let Game::Snooker(g) = &app.game {
             assert_eq!((g.balls[0].p, g.balls[0].v, g.score), snapshot);
@@ -742,8 +783,8 @@ mod tests {
         let mut g = Game::new(selected, 1280., 720.);
         if let Game::Snooker(s) = &mut g {
             let p = s.balls[0].p;
-            assert!(s.begin(p));
-            s.aim(Point::new(p.x - 80., p.y));
+            s.aim(Point::new(p.x + 500.0, p.y));
+            s.wheel(1200);
             s.release();
             s.key(GameKey::Space, true);
         }
@@ -767,8 +808,8 @@ mod tests {
                 Game::Snooker(s) => {
                     s.score = 12;
                     let p = s.balls[0].p;
-                    assert!(s.begin(p));
-                    s.aim(Point::new(p.x - 60.0, p.y));
+                    s.aim(Point::new(p.x + 500.0, p.y));
+                    s.wheel(1200);
                     s.release();
                     s.key(GameKey::Space, true);
                 }
@@ -831,8 +872,13 @@ mod tests {
                 icon.center
             );
             assert!(game.place_icon(drag.id, target));
-            assert!(game.begin(target));
-            game.aim(Point::new(target.x - 80.0, target.y));
+            if matches!(game, Game::Snooker(_)) {
+                game.aim(Point::new(target.x + 300.0, target.y));
+                game.wheel(1200);
+            } else {
+                assert!(game.begin(target));
+                game.aim(Point::new(target.x - 80.0, target.y));
+            }
             game.release();
             if matches!(game, Game::Snooker(_)) {
                 game.key(GameKey::Space, true);
