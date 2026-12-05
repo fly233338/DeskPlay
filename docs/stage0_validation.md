@@ -1,5 +1,7 @@
 # Stage 0 validation
 
+> Historical prototype record. The current playable loop and icon-source corrections are documented in [IconHoop](games/icon_hoop.md).
+
 Date: 2026-12-05. Windows 10 build 19045, Intel Core i5-1035G1,
 8 logical CPUs, 150% scaling. Game work area after margins: 2512 × 1392 px.
 

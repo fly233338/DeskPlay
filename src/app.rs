@@ -9,6 +9,9 @@ pub struct App {
     pub game: Game,
     pub icons: Vec<Icon>,
     pub dots: Vec<Dot>,
+    pending_icons: Option<Vec<Icon>>,
+    sprite_shot: Option<u64>,
+    scene_key: Option<(u32, bool)>,
 }
 
 impl App {
@@ -18,7 +21,10 @@ impl App {
             starting: false,
             game: Game::new(width, height),
             icons: Vec::new(),
-            dots: Vec::with_capacity(32),
+            dots: Vec::with_capacity(120),
+            pending_icons: None,
+            sprite_shot: None,
+            scene_key: None,
         }
     }
     pub fn hide(&mut self) {
@@ -27,13 +33,43 @@ impl App {
         self.game.reset();
     }
     pub fn resume(&mut self, width: f32, height: f32) {
-        self.game = Game::new(width, height);
+        self.game.resize(width, height);
+        self.scene_key = None;
+        self.sprite_shot = None;
         self.visible = true;
         self.starting = false;
     }
     pub fn frame(&mut self) -> (Point, f32) {
         self.game.trajectory(&mut self.dots);
         (self.game.position, RADIUS)
+    }
+    fn render(
+        &mut self,
+        platform: &mut crate::platform::windows::Platform,
+    ) -> windows::core::Result<()> {
+        if self.game.phase == Phase::Ready
+            && let Some(icons) = self.pending_icons.take()
+        {
+            self.icons = icons;
+            self.sprite_shot = None;
+        }
+        if self.sprite_shot != Some(self.game.shot_id) {
+            let icon = if self.icons.is_empty() {
+                None
+            } else {
+                self.icons
+                    .get((self.game.shot_id - 1) as usize % self.icons.len())
+            };
+            platform.set_icon(icon);
+            self.sprite_shot = Some(self.game.shot_id);
+        }
+        let key = (self.game.score, self.game.feedback());
+        if self.scene_key != Some(key) {
+            platform.set_scene(&self.game.scenery())?;
+            self.scene_key = Some(key);
+        }
+        let (position, radius) = self.frame();
+        platform.draw(position, radius, &self.dots)
     }
 }
 
@@ -67,7 +103,7 @@ pub fn run() -> windows::core::Result<()> {
                 if platform.prepare_game()? {
                     let (w, h) = platform.dimensions();
                     app.resume(w, h);
-                    platform.set_icon(app.icons.first());
+                    platform.refresh_icons();
                     platform.status("Playing");
                 }
             }
@@ -80,6 +116,11 @@ pub fn run() -> windows::core::Result<()> {
                 app.hide();
                 platform.hide();
                 platform.status("Hidden");
+            }
+            Event::Restart if app.visible => {
+                app.game.restart();
+                platform.release_capture();
+                platform.animate(false)?;
             }
             Event::Down(point) if app.visible => {
                 if app.game.begin(point) {
@@ -107,8 +148,7 @@ pub fn run() -> windows::core::Result<()> {
                 platform.animate(app.game.phase == Phase::Flying)?;
             }
             Event::Icons(icons) => {
-                app.icons = icons;
-                platform.set_icon(app.icons.first());
+                app.pending_icons = Some(icons);
             }
             _ => continue,
         }
@@ -118,13 +158,12 @@ pub fn run() -> windows::core::Result<()> {
             if platform.prepare_game()? {
                 let (w, h) = platform.dimensions();
                 app.resume(w, h);
-                platform.set_icon(app.icons.first());
+                platform.refresh_icons();
                 platform.status("Playing");
             }
         }
         if app.visible {
-            let (position, radius) = app.frame();
-            platform.draw(position, radius, &app.dots)?;
+            app.render(&mut platform)?;
         }
     }
     Ok(())
@@ -135,6 +174,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn export_game_preview() {
+        let mut game = Game::new(1280.0, 720.0);
+        let start = game.position;
+        game.begin(start);
+        game.aim(Point::new(start.x + 100.0, start.y + 100.0));
+        let mut scene = game.scenery();
+        let mut dots = Vec::new();
+        game.trajectory(&mut dots);
+        scene.extend(dots.into_iter().map(crate::shared::Primitive::Circle));
+        scene.push(crate::shared::Primitive::Circle(Dot {
+            center: start,
+            radius: RADIUS,
+            color: 0xffe98a3b,
+        }));
+        crate::platform::windows::export_scene_preview(&scene);
+    }
+
+    #[test]
     fn hiding_discards_in_progress_shot() {
         let mut app = App::new(1000.0, 800.0);
         app.resume(1000.0, 800.0);
@@ -143,11 +200,13 @@ mod tests {
         app.game.aim(Point::new(p.x + 90.0, p.y + 90.0));
         app.game.release();
         app.starting = true;
+        app.game.score = 12;
         app.hide();
         assert!(!app.starting);
         assert!(!app.visible);
         assert_eq!(app.game.phase, Phase::Ready);
         app.resume(800.0, 600.0);
         assert_eq!(app.game.phase, Phase::Ready);
+        assert_eq!(app.game.score, 12);
     }
 }

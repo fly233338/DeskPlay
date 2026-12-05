@@ -25,3 +25,19 @@ pub struct Dot {
     pub radius: f32,
     pub color: u32,
 }
+
+#[derive(Clone)]
+pub enum Primitive {
+    Line {
+        from: Point,
+        to: Point,
+        width: f32,
+        color: u32,
+    },
+    Circle(Dot),
+    Text {
+        at: Point,
+        text: String,
+        size: f32,
+    },
+}

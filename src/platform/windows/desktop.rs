@@ -1,11 +1,15 @@
-use super::renderer::{Bitmap, bitmap_info};
+use super::renderer::{Bitmap, Surface, bitmap_info};
 use crate::shared::Icon;
 use windows::{
     Win32::{
         Foundation::SIZE,
         Graphics::Gdi::*,
+        Storage::FileSystem::*,
         System::{Com::*, SystemServices::*, Variant::VARIANT},
-        UI::Shell::*,
+        UI::{
+            Shell::*,
+            WindowsAndMessaging::{DestroyIcon, HICON},
+        },
     },
     core::{Interface, Result},
 };
@@ -38,7 +42,12 @@ pub fn show_desktop() -> Result<()> {
     }
 }
 
-pub fn load_icons() -> Result<Vec<Icon>> {
+pub struct IconLoad {
+    pub icons: Vec<Icon>,
+    pub summary: String,
+}
+
+pub fn load_icons() -> Result<IconLoad> {
     // SAFETY: this function runs on a dedicated worker. COM objects never leave that thread;
     // the apartment outlives all interfaces and returned data consists only of owned pixels.
     unsafe {
@@ -53,53 +62,159 @@ pub fn load_icons() -> Result<Vec<Icon>> {
         let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser)?;
         let view: IFolderView2 = browser.QueryActiveShellView()?.cast()?;
         if view.GetCurrentFolderFlags()? & FWF_NOICONS.0 as u32 != 0 {
-            return Ok(Vec::new());
+            return Ok(IconLoad {
+                icons: Vec::new(),
+                summary: "Desktop icons are hidden".into(),
+            });
         }
         let folder: IShellFolder = view.GetFolder()?;
         let count = view.ItemCount(SVGIO_ALLVIEW)?.min(128);
         let mut icons = Vec::with_capacity(8);
+        let (mut inspected, mut filtered, mut failed) = (0, 0, 0);
+        let mut first_error = None;
         for index in 0..count {
-            let Ok(raw) = view.Item(index) else {
-                continue;
-            };
-            let id = ItemId(raw);
-            // Reading positions also verifies that the item belongs to the actual desktop view.
-            if view.GetItemPosition(id.0).is_err() {
-                continue;
-            }
-            let Ok(item) = SHCreateItemWithParent::<_, IShellItem>(None, &folder, id.0) else {
-                continue;
-            };
-            let Ok(attrs) =
-                item.GetAttributes(SFGAO_LINK | SFGAO_HIDDEN | SFGAO_SYSTEM | SFGAO_FOLDER)
-            else {
-                continue;
-            };
-            if attrs.0 & (SFGAO_HIDDEN | SFGAO_SYSTEM | SFGAO_FOLDER).0 != 0 {
-                continue;
-            }
-            if attrs.0 & SFGAO_LINK.0 == 0 {
-                continue;
-            }
-            let Ok(factory) = item.cast::<IShellItemImageFactory>() else {
-                continue;
-            };
-            // Memory/cache only: never resolve link targets, generate thumbnails, or hydrate files.
-            let Ok(handle) = factory.GetImage(
-                SIZE { cx: 64, cy: 64 },
-                SIIGBF_ICONONLY | SIIGBF_INCACHEONLY | SIIGBF_MEMORYONLY,
-            ) else {
-                continue;
-            };
-            let bitmap = Bitmap { handle };
-            if let Some(icon) = copy_pixels(&bitmap) {
-                icons.push(icon);
+            inspected += 1;
+            let result = (|| -> Result<Option<Icon>> {
+                let id = ItemId(view.Item(index)?);
+                let item: IShellItem = SHCreateItemWithParent(None, &folder, id.0)?;
+                let attrs = item
+                    .GetAttributes(SFGAO_HIDDEN | SFGAO_LINK | SFGAO_FILESYSTEM | SFGAO_ISSLOW)?;
+                if attrs.0 & SFGAO_HIDDEN.0 != 0 {
+                    return Ok(None);
+                }
+                let factory: IShellItemImageFactory = item.cast()?;
+                let size = SIZE { cx: 64, cy: 64 };
+                if may_extract_local(&item, attrs) {
+                    return read_shell_icon(&item).map(Some);
+                }
+                let handle = factory.GetImage(
+                    size,
+                    SIIGBF_ICONONLY | SIIGBF_MEMORYONLY | SIIGBF_INCACHEONLY,
+                )?;
+                let bitmap = Bitmap { handle };
+                copy_pixels(&bitmap).map(Some).ok_or_else(|| {
+                    windows::core::Error::new(
+                        windows::Win32::Foundation::E_FAIL,
+                        "Could not copy Shell icon pixels",
+                    )
+                })
+            })();
+            match result {
+                Ok(Some(icon)) => icons.push(icon),
+                Ok(None) => filtered += 1,
+                Err(error) => {
+                    failed += 1;
+                    first_error.get_or_insert_with(|| error.to_string());
+                }
             }
             if icons.len() == 8 {
                 break;
             }
         }
-        Ok(icons)
+        let summary = format!(
+            "view={count}, inspected={inspected}, filtered={filtered}, failed={failed}, loaded={}, first_error={}",
+            icons.len(),
+            first_error.as_deref().unwrap_or("none")
+        );
+        Ok(IconLoad { icons, summary })
+    }
+}
+
+struct NativeIcon(HICON);
+impl Drop for NativeIcon {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyIcon(self.0);
+        }
+    }
+}
+
+fn read_shell_icon(item: &IShellItem) -> Result<Icon> {
+    // SHGetFileInfo uses the actual Shell item icon rather than a per-class image-factory placeholder.
+    // SAFETY: the absolute PIDL remains owned through the call; the returned icon is separately owned.
+    unsafe {
+        let id = ItemId(SHGetIDListFromObject(item)?);
+        let mut info = SHFILEINFOW::default();
+        let result = SHGetFileInfoW(
+            windows::core::PCWSTR(id.0.cast()),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if result == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
+        let icon = NativeIcon(info.hIcon);
+        Surface::read_native_icon(icon.0)
+    }
+}
+
+fn local_file(path: &str) -> bool {
+    if path.as_bytes().get(1) != Some(&b':') || path.as_bytes().get(2) != Some(&b'\\') {
+        return false;
+    }
+    let root: Vec<u16> = path[..3].encode_utf16().chain(Some(0)).collect();
+    let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        // DRIVE_FIXED = 3. Do not query metadata on UNC or mapped network drives.
+        if GetDriveTypeW(windows::core::PCWSTR(root.as_ptr())) != 3 {
+            return false;
+        }
+        let attrs = GetFileAttributesW(windows::core::PCWSTR(wide.as_ptr()));
+        attrs != INVALID_FILE_ATTRIBUTES
+            && attrs
+                & (FILE_ATTRIBUTE_OFFLINE.0
+                    | FILE_ATTRIBUTE_REPARSE_POINT.0
+                    | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+                    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0)
+                == 0
+    }
+}
+
+fn may_extract_local(item: &IShellItem, attributes: SFGAO_FLAGS) -> bool {
+    if attributes.0 & SFGAO_ISSLOW.0 != 0 {
+        return false;
+    }
+    if attributes.0 & SFGAO_FILESYSTEM.0 == 0 {
+        return true;
+    }
+    // Read metadata and, for a local .lnk, its stored target/icon paths. Never Resolve a link.
+    unsafe {
+        let Ok(path) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+            return false;
+        };
+        let text = path.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(path.0.cast()));
+        if !local_file(&text) {
+            return false;
+        }
+        if attributes.0 & SFGAO_LINK.0 == 0 {
+            return true;
+        }
+        if !text.to_ascii_lowercase().ends_with(".lnk") {
+            return false;
+        }
+        let check = || -> Result<bool> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let persist: IPersistFile = link.cast()?;
+            let wide: Vec<_> = text.encode_utf16().chain(Some(0)).collect();
+            persist.Load(windows::core::PCWSTR(wide.as_ptr()), STGM_READ)?;
+            let mut target = [0u16; 1024];
+            let mut icon = [0u16; 1024];
+            let mut index = 0;
+            link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+            link.GetIconLocation(&mut icon, &mut index)?;
+            let string = |value: &[u16]| {
+                String::from_utf16_lossy(
+                    &value[..value.iter().position(|v| *v == 0).unwrap_or(value.len())],
+                )
+            };
+            let target = string(&target);
+            let icon = string(&icon);
+            Ok(local_file(&target) && (icon.is_empty() || local_file(&icon)))
+        };
+        check().unwrap_or(false)
     }
 }
 
@@ -157,12 +272,36 @@ fn copy_pixels(bitmap: &Bitmap) -> Option<Icon> {
 mod tests {
     use super::*;
     #[test]
+    fn extraction_requires_a_local_absolute_file() {
+        assert!(!local_file(r"\\server\share\icon.ico"));
+        assert!(!local_file("https://example.invalid/icon.ico"));
+        assert!(!local_file("C:相对路径"));
+        assert!(local_file(
+            &std::env::current_dir()
+                .unwrap()
+                .join("Cargo.toml")
+                .to_string_lossy()
+        ));
+    }
+
+    #[test]
     #[ignore = "Read-only Shell probe on the current Windows desktop"]
     fn shell_cache_probe() {
         match load_icons() {
-            Ok(icons) => {
-                assert!(icons.len() <= 8);
-                println!("Shell cache probe succeeded: {} icons", icons.len());
+            Ok(result) => {
+                assert!(result.icons.len() <= 8);
+                println!("Shell icon probe: {}", result.summary);
+                for (index, icon) in result.icons.iter().enumerate() {
+                    assert!(
+                        icon.pixels.iter().any(|pixel| pixel >> 24 != 0),
+                        "Shell icon must be visible in a layered window"
+                    );
+                    let mut surface = super::super::renderer::Surface::new(96, 96).unwrap();
+                    surface.actor(Some(icon));
+                    surface
+                        .save_bmp(&format!("target/desktop-icon-{index}.bmp"))
+                        .unwrap();
+                }
             }
             Err(error) => panic!("Shell cache probe failed: {error}"),
         }

@@ -55,8 +55,27 @@ fn native_lifecycle_and_measurements() {
         right: -32000 + pixel_width,
         bottom: -32000 + pixel_height,
     };
+    let scene = [
+        Primitive::Line {
+            from: Point::new(100.0, 100.0),
+            to: Point::new(200.0, 100.0),
+            width: 4.0,
+            color: 0xffe9a66c,
+        },
+        Primitive::Text {
+            at: Point::new(100.0, 50.0),
+            text: "2".into(),
+            size: 26.0,
+        },
+    ];
+    platform.set_scene(&scene).unwrap();
     platform.draw(position, 24.0, &[]).unwrap();
     unsafe {
+        assert!(IsWindowVisible(platform.scenery.0).as_bool());
+        assert_ne!(
+            GetWindowLongPtrW(platform.scenery.0, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0,
+            0
+        );
         assert!(IsWindowVisible(platform.actor.0).as_bool());
         let style = GetWindowLongPtrW(platform.actor.0, GWL_EXSTYLE) as u32;
         assert_ne!(style & WS_EX_TOOLWINDOW.0, 0);
@@ -89,6 +108,7 @@ fn native_lifecycle_and_measurements() {
     unsafe {
         assert!(GetCapture().is_invalid());
         assert!(!IsWindowVisible(platform.actor.0).as_bool());
+        assert!(!IsWindowVisible(platform.scenery.0).as_bool());
         assert!(!IsWindowVisible(platform.preview.0).as_bool());
     }
     assert!(!platform.timer);
@@ -129,6 +149,7 @@ fn native_lifecycle_and_measurements() {
         let gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
         let user = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
         for _ in 0..100 {
+            platform.set_scene(&scene).unwrap();
             platform.draw(position, 24.0, &dots).unwrap();
             platform.capture();
             platform.hide();
@@ -193,14 +214,19 @@ fn native_lifecycle_and_measurements() {
     }
     if let Some(icons) = icons {
         assert!(icons.len() <= 8);
-        println!("Background Shell sample: {} cached icons", icons.len());
+        println!("Background Shell sample: {} desktop icons", icons.len());
         platform.set_icon(icons.first());
         platform.draw(position, 24.0, &[]).unwrap();
         platform.hide();
     } else {
         println!("Shell worker did not finish during the measurement window");
     }
-    let handles = [platform.control.0, platform.actor.0, platform.preview.0];
+    let handles = [
+        platform.control.0,
+        platform.actor.0,
+        platform.preview.0,
+        platform.scenery.0,
+    ];
     drop(platform);
     unsafe {
         assert!(handles.into_iter().all(|h| !IsWindow(Some(h)).as_bool()));

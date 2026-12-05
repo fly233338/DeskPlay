@@ -1,8 +1,7 @@
-use crate::shared::{Dot, Point};
-
-const STEP: f32 = 1.0 / 120.0;
-const GRAVITY: f32 = 800.0;
-pub const RADIUS: f32 = 24.0;
+mod physics;
+use crate::shared::{Dot, Point, Primitive};
+pub use physics::RADIUS;
+use physics::{Body, GRAVITY, Hoop, MAX_SPEED, STEP, advance};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
@@ -14,6 +13,9 @@ pub enum Phase {
 pub struct Game {
     pub phase: Phase,
     pub position: Point,
+    pub score: u32,
+    pub shot_id: u64,
+    pub hoop: Hoop,
     origin: Point,
     aim: Point,
     drag_start: Point,
@@ -22,25 +24,66 @@ pub struct Game {
     height: f32,
     accumulator: f32,
     flight_time: f32,
+    settled_time: f32,
+    scored_at: Option<f32>,
+    random: u64,
 }
 
 impl Game {
     pub fn new(width: f32, height: f32) -> Self {
-        let origin = Point::new(width * 0.75, height * 0.7);
-        Self {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        Self::with_seed(width, height, seed)
+    }
+    fn with_seed(width: f32, height: f32, seed: u64) -> Self {
+        let mut game = Self {
             phase: Phase::Ready,
-            position: origin,
-            origin,
-            aim: origin,
-            drag_start: origin,
+            position: Point::default(),
+            score: 0,
+            shot_id: 0,
+            hoop: Hoop::new(width, height),
+            origin: Point::default(),
+            aim: Point::default(),
+            drag_start: Point::default(),
             velocity: Point::default(),
             width,
             height,
             accumulator: 0.0,
             flight_time: 0.0,
-        }
+            settled_time: 0.0,
+            scored_at: None,
+            random: seed,
+        };
+        game.next_ball();
+        game
     }
-
+    fn random_unit(&mut self) -> f32 {
+        // SplitMix64: inexpensive non-cryptographic randomness, reproducible with a test seed.
+        self.random = self.random.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.random;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        ((z ^ (z >> 31)) >> 40) as f32 / 16_777_216.0
+    }
+    fn next_ball(&mut self) {
+        let far = (self.hoop.center.x
+            + (self.width * 0.55).min(0.65 * MAX_SPEED * MAX_SPEED / GRAVITY))
+        .min(self.width - RADIUS - 32.0);
+        let near = (self.hoop.right().x + 96.0).min(far);
+        let top = (self.hoop.center.y - (self.height * 0.28).min(240.0)).max(RADIUS + 32.0);
+        let bottom = (self.hoop.center.y + (self.height * 0.08).min(64.0))
+            .min(self.height - RADIUS - 32.0)
+            .max(top);
+        self.origin = Point::new(
+            near + (far - near) * self.random_unit(),
+            top + (bottom - top) * self.random_unit(),
+        );
+        self.shot_id = self.shot_id.wrapping_add(1);
+        self.reset();
+    }
+    /// Cancel an unfinished shot without changing the current position or earned points.
     pub fn reset(&mut self) {
         self.phase = Phase::Ready;
         self.position = self.origin;
@@ -49,8 +92,26 @@ impl Game {
         self.velocity = Point::default();
         self.accumulator = 0.0;
         self.flight_time = 0.0;
+        self.settled_time = 0.0;
+        self.scored_at = None;
     }
-
+    pub fn resize(&mut self, width: f32, height: f32) {
+        if (self.width, self.height) != (width, height) {
+            self.width = width;
+            self.height = height;
+            self.hoop = Hoop::new(width, height);
+            self.next_ball();
+        } else {
+            self.reset();
+        }
+    }
+    pub fn restart(&mut self) {
+        self.score = 0;
+        self.next_ball();
+    }
+    pub fn feedback(&self) -> bool {
+        self.scored_at.is_some()
+    }
     pub fn begin(&mut self, point: Point) -> bool {
         if self.phase != Phase::Ready || point.distance(self.origin) > RADIUS {
             return false;
@@ -60,21 +121,17 @@ impl Game {
         self.aim = point;
         true
     }
-
     pub fn aim(&mut self, point: Point) {
         if self.phase == Phase::Aiming {
             self.aim = point;
         }
     }
-
     fn launch_velocity(&self) -> Point {
         let dx = self.drag_start.x - self.aim.x;
         let dy = self.drag_start.y - self.aim.y;
-        let length = dx.hypot(dy);
-        let scale = 5.0 * (180.0 / length.max(180.0));
+        let scale = 5.0 * (180.0 / dx.hypot(dy).max(180.0));
         Point::new(dx * scale, dy * scale)
     }
-
     pub fn release(&mut self) {
         if self.phase != Phase::Aiming {
             return;
@@ -86,7 +143,6 @@ impl Game {
         self.velocity = self.launch_velocity();
         self.phase = Phase::Flying;
     }
-
     pub fn update(&mut self, elapsed: f32) {
         if self.phase != Phase::Flying {
             return;
@@ -97,98 +153,218 @@ impl Game {
         }
         self.accumulator += elapsed.max(0.0);
         while self.accumulator >= STEP {
-            self.position.x += self.velocity.x * STEP;
-            self.position.y += self.velocity.y * STEP + 0.5 * GRAVITY * STEP * STEP;
-            self.velocity.y += GRAVITY * STEP;
-            self.accumulator -= STEP;
+            let mut body = Body {
+                position: self.position,
+                velocity: self.velocity,
+            };
+            let contact = advance(&mut body, self.hoop, self.width, self.height, STEP);
+            self.position = body.position;
+            self.velocity = body.velocity;
             self.flight_time += STEP;
-            if self.position.x < RADIUS
-                || self.position.x > self.width - RADIUS
-                || self.position.y < RADIUS
-                || self.position.y > self.height - RADIUS
-                || self.flight_time > 6.0
+            self.accumulator -= STEP;
+            if contact.scored && self.scored_at.is_none() {
+                self.score += 2;
+                self.scored_at = Some(self.flight_time);
+            }
+            if self.position.y >= self.height - RADIUS - 1.0
+                && self.velocity.x.hypot(self.velocity.y) < 35.0
             {
-                self.reset();
+                self.settled_time += STEP;
+            } else {
+                self.settled_time = 0.0;
+            }
+            if self.flight_time >= 6.0
+                || self.settled_time >= 0.35
+                || self
+                    .scored_at
+                    .is_some_and(|at| self.flight_time - at >= 1.0)
+            {
+                self.next_ball();
                 break;
             }
         }
     }
-
     pub fn trajectory(&self, dots: &mut Vec<Dot>) {
         dots.clear();
         if self.phase != Phase::Aiming || self.aim.distance(self.drag_start) < 6.0 {
             return;
         }
-        let v = self.launch_velocity();
-        for i in 1..=32 {
-            let t = i as f32 * 0.045;
-            let center = Point::new(
-                self.origin.x + v.x * t,
-                self.origin.y + v.y * t + 0.5 * GRAVITY * t * t,
-            );
-            if center.x < RADIUS
-                || center.x > self.width - RADIUS
-                || center.y < RADIUS
-                || center.y > self.height - RADIUS
-            {
+        let mut body = Body {
+            position: self.origin,
+            velocity: self.launch_velocity(),
+        };
+        for i in 0..720 {
+            if advance(&mut body, self.hoop, self.width, self.height, STEP).collided {
                 break;
             }
-            dots.push(Dot {
-                center,
-                radius: 2.5,
-                color: 0xff_f4_ea_d5,
+            if i % 6 == 5 {
+                dots.push(Dot {
+                    center: body.position,
+                    radius: 2.5,
+                    color: 0xfff4ead5,
+                });
+            }
+        }
+    }
+    pub fn scenery(&self) -> Vec<Primitive> {
+        let (min, max) = self.hoop.board();
+        let left = self.hoop.left();
+        let right = self.hoop.right();
+        let mut scene = vec![
+            Primitive::Line {
+                from: Point::new((min.x + max.x) * 0.5, min.y),
+                to: Point::new((min.x + max.x) * 0.5, max.y),
+                width: 8.0,
+                color: 0xffe8e8ed,
+            },
+            Primitive::Line {
+                from: left,
+                to: right,
+                width: 4.0,
+                color: 0xffe9a66c,
+            },
+            Primitive::Circle(Dot {
+                center: left,
+                radius: 5.0,
+                color: 0xffe9a66c,
+            }),
+            Primitive::Circle(Dot {
+                center: right,
+                radius: 5.0,
+                color: 0xffe9a66c,
+            }),
+            Primitive::Text {
+                at: Point::new(self.hoop.center.x - 30.0, min.y - 48.0),
+                text: self.score.to_string(),
+                size: 26.0,
+            },
+        ];
+        for i in 0..=4 {
+            let t = i as f32 / 4.0;
+            let from = Point::new(left.x + (right.x - left.x) * t, left.y + 5.0);
+            let to = Point::new(self.hoop.center.x - 30.0 + 60.0 * t, left.y + 62.0);
+            scene.push(Primitive::Line {
+                from,
+                to,
+                width: 1.5,
+                color: 0xbbaaaaaa,
             });
         }
+        for t in [0.35, 0.7, 1.0] {
+            let half = self.hoop.half_width + (30.0 - self.hoop.half_width) * t;
+            scene.push(Primitive::Line {
+                from: Point::new(self.hoop.center.x - half, left.y + 5.0 + 57.0 * t),
+                to: Point::new(self.hoop.center.x + half, left.y + 5.0 + 57.0 * t),
+                width: 1.5,
+                color: 0xbbaaaaaa,
+            });
+        }
+        if self.feedback() {
+            scene.push(Primitive::Text {
+                at: Point::new(right.x + 12.0, left.y - 36.0),
+                text: "+2".into(),
+                size: 20.0,
+            });
+        }
+        scene
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn click_cancel_and_repeated_launch() {
-        let mut g = Game::new(1000.0, 800.0);
-        assert!(g.begin(Point::new(g.origin.x + 12.0, g.origin.y)));
+        let mut g = Game::with_seed(1200.0, 900.0, 1);
+        let origin = g.origin;
+        assert!(g.begin(Point::new(origin.x + 12.0, origin.y)));
         g.release();
         assert_eq!(g.phase, Phase::Ready);
-        assert!(g.begin(g.origin));
-        g.aim(Point::new(850.0, 660.0));
+        assert_eq!(g.position, origin);
+        g.begin(origin);
+        g.aim(Point::new(origin.x + 100.0, origin.y + 100.0));
         g.release();
-        assert!(!g.begin(g.origin));
-        assert_eq!(g.phase, Phase::Flying);
+        assert!(!g.begin(origin));
         g.reset();
-        assert_eq!(g.position, g.origin);
-        assert_eq!(g.phase, Phase::Ready);
+        assert_eq!(g.position, origin);
     }
-
     #[test]
-    fn preview_matches_fixed_step_flight_and_caps_force() {
-        let mut g = Game::new(2000.0, 1600.0);
+    fn preview_uses_actual_motion_until_first_contact() {
+        let mut g = Game::with_seed(1200.0, 900.0, 4);
         g.begin(g.origin);
         g.aim(Point::new(g.origin.x + 400.0, g.origin.y + 300.0));
         let v = g.launch_velocity();
-        assert!((v.x.hypot(v.y) - 900.0).abs() < 0.01);
-        let start = g.origin;
+        assert!((v.x.hypot(v.y) - MAX_SPEED).abs() < 0.01);
+        let mut dots = Vec::new();
+        g.trajectory(&mut dots);
+        assert!(!dots.is_empty());
         g.release();
-        for _ in 0..60 {
-            g.update(STEP);
+        for dot in dots {
+            for _ in 0..6 {
+                g.update(STEP);
+            }
+            assert!(g.position.distance(dot.center) < 0.02);
         }
-        assert!((g.position.x - (start.x + v.x * 0.5)).abs() < 0.02);
-        assert!((g.position.y - (start.y + v.y * 0.5 + 0.5 * GRAVITY * 0.25)).abs() < 0.02);
-        g.update(1.0);
-        assert_eq!(g.phase, Phase::Ready);
     }
-
     #[test]
-    fn missed_shot_eventually_resets() {
-        let mut g = Game::new(1000.0, 800.0);
-        g.begin(g.origin);
-        g.aim(Point::new(g.origin.x, g.origin.y + 100.0));
-        g.release();
-        for _ in 0..1000 {
+    fn one_score_per_ball_and_next_ball_after_feedback() {
+        let mut g = Game::with_seed(1200.0, 900.0, 1);
+        let shot = g.shot_id;
+        g.phase = Phase::Flying;
+        g.position = Point::new(g.hoop.center.x, g.hoop.center.y - 2.0);
+        g.velocity = Point::new(0.0, 300.0);
+        g.update(STEP);
+        assert_eq!(g.score, 2);
+        g.position.y = g.hoop.center.y - 2.0;
+        g.velocity.y = 300.0;
+        g.update(STEP);
+        assert_eq!(g.score, 2);
+        for _ in 0..130 {
             g.update(STEP);
         }
+        assert_eq!(g.phase, Phase::Ready);
+        assert_eq!(g.shot_id, shot + 1);
+        assert_eq!(g.score, 2);
+        g.reset();
+        g.resize(1000.0, 800.0);
+        assert_eq!(g.score, 2);
+        g.restart();
+        assert_eq!(g.score, 0);
+    }
+    #[test]
+    fn random_origins_are_clear_asymmetric_and_reachable() {
+        for (width, height) in [(800.0, 500.0), (1280.0, 720.0), (2560.0, 1440.0)] {
+            let mut g = Game::with_seed(width, height, 33);
+            let first = g.origin;
+            for _ in 0..200 {
+                assert!(g.origin.x > g.hoop.right().x + RADIUS);
+                assert!(g.origin.x <= width - RADIUS - 31.0);
+                assert!(g.origin.y >= RADIUS && g.origin.y <= g.hoop.center.y + 64.0);
+                let x = g.origin.x - g.hoop.center.x;
+                let rise = g.origin.y - g.hoop.center.y;
+                let minimum_speed_squared = GRAVITY * (rise + x.hypot(rise));
+                assert!(minimum_speed_squared < MAX_SPEED * MAX_SPEED);
+                g.next_ball();
+            }
+            assert_ne!(g.origin, first);
+        }
+    }
+    #[test]
+    fn missed_shot_and_stalled_animation_reset() {
+        let mut g = Game::with_seed(1200.0, 900.0, 7);
+        let shot = g.shot_id;
+        g.begin(g.origin);
+        g.aim(Point::new(g.origin.x - 100.0, g.origin.y));
+        g.release();
+        for _ in 0..800 {
+            g.update(STEP);
+        }
+        assert_eq!(g.phase, Phase::Ready);
+        assert!(g.shot_id > shot);
+        g.begin(g.origin);
+        g.aim(Point::new(g.origin.x + 100.0, g.origin.y));
+        g.release();
+        g.update(1.0);
         assert_eq!(g.phase, Phase::Ready);
     }
 }

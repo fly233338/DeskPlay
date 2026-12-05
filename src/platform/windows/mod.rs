@@ -4,7 +4,7 @@ mod renderer;
 #[cfg(test)]
 mod tests;
 
-use crate::shared::{Dot, Icon, Point};
+use crate::shared::{Dot, Icon, Point, Primitive};
 use renderer::Surface;
 use std::{cell::RefCell, collections::VecDeque, sync::mpsc};
 use windows::{
@@ -26,6 +26,7 @@ const HOTKEY: i32 = 1;
 
 pub enum Event {
     Play,
+    Restart,
     Toggle,
     Hide,
     Down(Point),
@@ -41,6 +42,7 @@ pub enum Event {
 }
 enum NativeEvent {
     Command(u16),
+    Restart,
     Toggle,
     Hide,
     Mouse(u32, POINT),
@@ -111,6 +113,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
         }
         WM_RBUTTONDOWN | WM_CAPTURECHANGED | WM_CANCELMODE => enqueue(NativeEvent::Cancel),
         WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => enqueue(NativeEvent::Hide),
+        WM_KEYDOWN if wp.0 == b'R' as usize => enqueue(NativeEvent::Restart),
         WM_TIMER if wp.0 == 2 => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), 2);
@@ -205,14 +208,18 @@ pub struct Platform {
     _hook: Hook,
     _hotkey: Option<Hotkey>,
     icons: mpsc::Receiver<Vec<Icon>>,
+    icon_requests: mpsc::Sender<()>,
+    icon_loading: bool,
     control: Window,
     actor: Window,
     preview: Window,
+    scenery: Window,
     status: HWND,
     _status_font: panel::Font,
     area: Area,
     actor_surface: Surface,
     preview_surface: Option<Surface>,
+    scenery_surface: Option<Surface>,
     timer: bool,
     actor_uploaded: bool,
 }
@@ -362,7 +369,15 @@ impl Platform {
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
                 small,
             )?;
-            let hotkey = if RegisterHotKey(
+            let scenery = create_window(
+                w!("DeskPlay Scenery"),
+                WS_POPUP,
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                small,
+            )?;
+            let hotkey = if !show_panel {
+                None
+            } else if RegisterHotKey(
                 Some(control.0),
                 HOTKEY,
                 MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
@@ -397,10 +412,22 @@ impl Platform {
             let mut actor_surface =
                 Surface::new((48.0 * s).round() as i32, (48.0 * s).round() as i32)?;
             actor_surface.actor(None);
+            let (icon_requests, requests) = mpsc::channel();
             std::thread::spawn(move || {
-                let icons = desktop::load_icons().unwrap_or_default();
-                if tx.send(icons).is_ok() {
-                    // Notification only: no cross-thread native-resource or buffer pointer.
+                for () in requests {
+                    let icons = match desktop::load_icons() {
+                        Ok(loaded) => {
+                            eprintln!("DeskPlay icons: {}", loaded.summary);
+                            loaded.icons
+                        }
+                        Err(error) => {
+                            eprintln!("DeskPlay Shell: {error}");
+                            Vec::new()
+                        }
+                    };
+                    if tx.send(icons).is_err() {
+                        break;
+                    }
                     let _ = PostMessageW(
                         Some(HWND(notify as *mut _)),
                         ICONS_READY,
@@ -409,18 +436,23 @@ impl Platform {
                     );
                 }
             });
+            let _ = icon_requests.send(());
             let platform = Self {
                 _hook: hook,
                 _hotkey: hotkey,
                 icons: rx,
+                icon_requests,
+                icon_loading: true,
                 control,
                 actor,
                 preview,
+                scenery,
                 status,
                 _status_font: status_font,
                 area,
                 actor_surface,
                 preview_surface: None,
+                scenery_surface: None,
                 timer: false,
                 actor_uploaded: false,
             };
@@ -572,11 +604,13 @@ impl Platform {
         self.release_capture();
         unsafe {
             let _ = ShowWindow(self.actor.0, SW_HIDE);
+            let _ = ShowWindow(self.scenery.0, SW_HIDE);
             if IsWindowVisible(self.preview.0).as_bool() {
                 let _ = ShowWindow(self.preview.0, SW_HIDE);
             }
         }
         self.preview_surface = None;
+        self.scenery_surface = None;
     }
 }
 
@@ -690,13 +724,17 @@ impl Platform {
                 NativeEvent::Command(3) | NativeEvent::Quit => Event::Quit,
                 NativeEvent::Command(_) => continue,
                 NativeEvent::Toggle => Event::Toggle,
+                NativeEvent::Restart => Event::Restart,
                 NativeEvent::Cancel => Event::Cancel,
                 NativeEvent::Tick => Event::Tick,
                 NativeEvent::Foreground => Event::Foreground,
                 NativeEvent::Environment => Event::Environment,
                 NativeEvent::StartExpired => Event::StartExpired,
                 NativeEvent::Icons => match self.icons.try_recv() {
-                    Ok(icons) => Event::Icons(icons),
+                    Ok(icons) => {
+                        self.icon_loading = false;
+                        Event::Icons(icons)
+                    }
                     Err(_) => continue,
                 },
                 NativeEvent::Mouse(message, p) => {
@@ -714,4 +752,78 @@ impl Platform {
         }
         None
     }
+}
+
+impl Platform {
+    pub fn refresh_icons(&mut self) {
+        if !self.icon_loading && self.icon_requests.send(()).is_ok() {
+            self.icon_loading = true;
+        }
+    }
+    pub fn set_scene(&mut self, primitives: &[Primitive]) -> Result<()> {
+        let mut min = Point::new(f32::MAX, f32::MAX);
+        let mut max = Point::new(0.0, 0.0);
+        for primitive in primitives {
+            let (a, b) = match primitive {
+                Primitive::Line {
+                    from, to, width, ..
+                } => (
+                    Point::new(from.x.min(to.x) - width, from.y.min(to.y) - width),
+                    Point::new(from.x.max(to.x) + width, from.y.max(to.y) + width),
+                ),
+                Primitive::Circle(dot) => (
+                    Point::new(dot.center.x - dot.radius, dot.center.y - dot.radius),
+                    Point::new(dot.center.x + dot.radius, dot.center.y + dot.radius),
+                ),
+                Primitive::Text { at, text, size } => (
+                    *at,
+                    Point::new(at.x + text.len() as f32 * size, at.y + size * 1.5),
+                ),
+            };
+            min.x = min.x.min(a.x);
+            min.y = min.y.min(a.y);
+            max.x = max.x.max(b.x);
+            max.y = max.y.max(b.y);
+        }
+        if primitives.is_empty() {
+            return Ok(());
+        }
+        let scale = self.area.scale;
+        let left = (min.x * scale).floor() as i32 - 2;
+        let top = (min.y * scale).floor() as i32 - 2;
+        let mut surface = Surface::new(
+            (max.x * scale).ceil() as i32 - left + 2,
+            (max.y * scale).ceil() as i32 - top + 2,
+        )?;
+        surface.scene(primitives, scale, Point::new(left as f32, top as f32));
+        surface.present(
+            self.scenery.0,
+            self.area.rect.left + left,
+            self.area.rect.top + top,
+        )?;
+        self.scenery_surface = Some(surface);
+        unsafe {
+            if !IsWindowVisible(self.scenery.0).as_bool() {
+                let _ = ShowWindow(self.scenery.0, SW_SHOWNOACTIVATE);
+            }
+            // Keep the moving sprite above scenery, without making either window topmost.
+            SetWindowPos(
+                self.scenery.0,
+                Some(self.actor.0),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub fn export_scene_preview(primitives: &[Primitive]) {
+    let mut surface = Surface::new(1280, 720).unwrap();
+    surface.scene(primitives, 1.0, Point::default());
+    surface.save_bmp("target/game-preview.bmp").unwrap();
 }

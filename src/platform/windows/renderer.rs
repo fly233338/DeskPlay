@@ -1,4 +1,4 @@
-use crate::shared::{Dot, Icon};
+use crate::shared::{Dot, Icon, Point, Primitive};
 use windows::{
     Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*},
     core::Result,
@@ -78,51 +78,163 @@ impl Surface {
                 let coverage = (radius + 0.5 - (px as f32 + 0.5 - x).hypot(py as f32 + 0.5 - y))
                     .clamp(0.0, 1.0);
                 if coverage > 0.0 {
-                    let channel =
-                        |shift: u32| (((color >> shift) & 255u32) as f32 * coverage).round() as u32;
-                    pixels[(py * width + px) as usize] =
-                        channel(24) << 24 | channel(16) << 16 | channel(8) << 8 | channel(0);
+                    blend(&mut pixels[(py * width + px) as usize], color, coverage);
                 }
             }
         }
     }
 
+    fn line(&mut self, from: Point, to: Point, thickness: f32, color: u32) {
+        let radius = thickness * 0.5;
+        let (width, height) = (self.width, self.height);
+        let dx = to.x - from.x;
+        let dy = to.y - from.y;
+        let length_squared = (dx * dx + dy * dy).max(0.0001);
+        let pixels = self.pixels();
+        for y in ((from.y.min(to.y) - radius - 1.0).floor() as i32).max(0)
+            ..=((from.y.max(to.y) + radius + 1.0).ceil() as i32).min(height - 1)
+        {
+            for x in ((from.x.min(to.x) - radius - 1.0).floor() as i32).max(0)
+                ..=((from.x.max(to.x) + radius + 1.0).ceil() as i32).min(width - 1)
+            {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let t =
+                    (((px - from.x) * dx + (py - from.y) * dy) / length_squared).clamp(0.0, 1.0);
+                let coverage = (radius + 0.5 - (px - from.x - t * dx).hypot(py - from.y - t * dy))
+                    .clamp(0.0, 1.0);
+                blend(&mut pixels[(y * width + x) as usize], color, coverage);
+            }
+        }
+    }
+
+    pub fn read_native_icon(handle: HICON) -> Result<Icon> {
+        let mut surface = Self::new(64, 64)?;
+        surface.clear();
+        // SAFETY: handle is borrowed from a live owned Shell icon; drawing is synchronous.
+        unsafe {
+            DrawIconEx(surface.dc, 0, 0, handle, 64, 64, 0, None, DI_NORMAL)?;
+            let _ = GdiFlush();
+        }
+        let mut pixels = surface.pixels().to_vec();
+        if pixels.iter().all(|pixel| pixel >> 24 == 0) {
+            // Legacy mask icons have no alpha channel. A second draw over white recovers
+            // their coverage without turning the transparent area into an opaque rectangle.
+            let mut white = Self::new(64, 64)?;
+            white.pixels().fill(0xffffffff);
+            unsafe {
+                DrawIconEx(white.dc, 0, 0, handle, 64, 64, 0, None, DI_NORMAL)?;
+                let _ = GdiFlush();
+            }
+            for (black, white) in pixels.iter_mut().zip(white.pixels()) {
+                let difference =
+                    |shift: u32| ((*white >> shift) & 255).saturating_sub((*black >> shift) & 255);
+                let alpha = 255 - difference(0).max(difference(8)).max(difference(16));
+                *black = (*black & 0x00ffffff) | alpha << 24;
+            }
+        }
+        Ok(Icon {
+            width: 64,
+            height: 64,
+            pixels,
+        })
+    }
+
     pub fn actor(&mut self, icon: Option<&Icon>) {
         self.clear();
         let size = self.width;
-        self.circle(
-            size as f32 / 2.0,
-            size as f32 / 2.0,
-            size as f32 / 2.0 - 1.0,
-            0xff_e9_8a_3b,
-        );
         if let Some(icon) = icon {
-            let inset = (size as f32 * 0.08) as i32;
-            let extent = size - 2 * inset;
+            let factor = (size - 2) as f32 / icon.width.max(icon.height) as f32;
+            let width = (icon.width as f32 * factor).round() as i32;
+            let height = (icon.height as f32 * factor).round() as i32;
+            let left = (size - width) / 2;
+            let top = (size - height) / 2;
             let pixels = self.pixels();
-            for y in 0..extent {
-                for x in 0..extent {
-                    let source = icon.pixels[(y as usize * icon.height / extent as usize)
-                        * icon.width
-                        + x as usize * icon.width / extent as usize];
-                    let alpha = source >> 24;
-                    let dst = &mut pixels[((y + inset) * size + x + inset) as usize];
-                    // Shell returns premultiplied BGRA. Composite over the visible circular hit target.
-                    let inv = 255 - alpha;
-                    let r = ((source >> 16) & 255) + ((*dst >> 16) & 255) * inv / 255;
-                    let g = ((source >> 8) & 255) + ((*dst >> 8) & 255) * inv / 255;
-                    let b = (source & 255) + (*dst & 255) * inv / 255;
-                    let a = alpha + (*dst >> 24) * inv / 255;
-                    *dst = a << 24 | r.min(255) << 16 | g.min(255) << 8 | b.min(255);
+            for y in 0..height {
+                for x in 0..width {
+                    pixels[((y + top) * size + left + x) as usize] =
+                        icon.pixels[(y as usize * icon.height / height as usize) * icon.width
+                            + x as usize * icon.width / width as usize];
                 }
             }
         } else {
             self.circle(
-                size as f32 * 0.35,
-                size as f32 * 0.3,
-                size as f32 * 0.08,
-                0xff_ff_cc_86,
+                size as f32 / 2.0,
+                size as f32 / 2.0,
+                size as f32 / 2.0 - 1.0,
+                0xffe98a3b,
             );
+        }
+    }
+
+    pub fn scene(&mut self, primitives: &[Primitive], scale: f32, offset: Point) {
+        self.clear();
+        let map = |p: Point| Point::new(p.x * scale - offset.x, p.y * scale - offset.y);
+        for primitive in primitives {
+            match primitive {
+                Primitive::Circle(dot) => {
+                    let p = map(dot.center);
+                    self.circle(p.x, p.y, dot.radius * scale, dot.color);
+                }
+                Primitive::Line {
+                    from,
+                    to,
+                    width,
+                    color,
+                } => {
+                    self.line(map(*from), map(*to), *width * scale, *color);
+                }
+                Primitive::Text { at, text, size } => {
+                    let at = map(*at);
+                    // SAFETY: the font is restored/deleted before returning; the DC owns its DIB.
+                    unsafe {
+                        let font = CreateFontW(
+                            -(*size * scale).round() as i32,
+                            0,
+                            0,
+                            0,
+                            600,
+                            0,
+                            0,
+                            0,
+                            DEFAULT_CHARSET,
+                            OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS,
+                            ANTIALIASED_QUALITY,
+                            0,
+                            windows::core::w!("Segoe UI"),
+                        );
+                        let old = SelectObject(self.dc, font.into());
+                        SetBkMode(self.dc, TRANSPARENT);
+                        SetTextColor(self.dc, COLORREF(0x00ffffff));
+                        let mut bounds = RECT {
+                            left: at.x as i32,
+                            top: at.y as i32,
+                            right: self.width,
+                            bottom: self.height,
+                        };
+                        let mut chars: Vec<_> = text.encode_utf16().collect();
+                        DrawTextW(
+                            self.dc,
+                            &mut chars,
+                            &mut bounds,
+                            DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                        SelectObject(self.dc, old);
+                        let _ = DeleteObject(font.into());
+                        let _ = GdiFlush();
+                    }
+                }
+            }
+        }
+        // GDI writes RGB but no alpha for text. Convert its antialiased white mask to BGRA.
+        for pixel in self.pixels() {
+            if *pixel >> 24 == 0 {
+                let alpha = (*pixel & 255)
+                    .max((*pixel >> 8) & 255)
+                    .max((*pixel >> 16) & 255);
+                *pixel |= alpha << 24;
+            }
         }
     }
 
@@ -218,4 +330,13 @@ impl Surface {
         }
         Ok(())
     }
+}
+
+fn blend(destination: &mut u32, color: u32, coverage: f32) {
+    let channel = |shift: u32| (((color >> shift) & 255) as f32 * coverage).round() as u32;
+    let alpha = channel(24);
+    let inverse = 255 - alpha;
+    let composite =
+        |shift: u32| (channel(shift) + ((*destination >> shift) & 255) * inverse / 255).min(255);
+    *destination = composite(24) << 24 | composite(16) << 16 | composite(8) << 8 | composite(0);
 }
