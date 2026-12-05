@@ -158,17 +158,29 @@ impl Game {
             return true;
         }
         if self.sweeping {
-            if self
-                .sweep_center()
-                .is_some_and(|c| p.distance(c) <= self.radius * 2.3)
-            {
-                self.sweep_time =
-                    (self.sweep_time + p.distance(self.pointer).min(60.0) * 0.002).min(0.14);
+            if self.sweep_center().is_some_and(|c| {
+                p.distance(c) <= self.radius * 2.3 && self.pointer.distance(c) <= self.radius * 2.3
+            }) {
+                let distance = p.distance(self.pointer).min(self.radius * 2.0);
+                let limit = self.speed_limit() * 1.35;
+                let ball = self.balls.last_mut().unwrap();
+                let current = speed(ball.v);
+                if distance > 0.0 && current > 1.0 {
+                    // Arcade sweeping adds speed along actual travel, including after rebounds.
+                    // Distance-driven energy means holding still never accelerates the stone.
+                    let next = (current + distance * 0.8).min(limit).max(current);
+                    ball.v.x *= next / current;
+                    ball.v.y *= next / current;
+                    self.sweep_time = 0.14;
+                }
             }
             self.pointer = p;
             return true;
         }
         false
+    }
+    fn speed_limit(&self) -> f32 {
+        (2.0 * FRICTION * self.area.width() * 1.08).sqrt()
     }
     fn velocity(&self) -> Point {
         let Some(&(end, time)) = self.samples.back() else {
@@ -179,9 +191,9 @@ impl Game {
         if dt < 0.008 || dt > 0.25 {
             return Point::default();
         }
-        let gain = if self.low_sensitivity { 0.40 } else { 0.65 };
+        let gain = if self.low_sensitivity { 0.30 } else { 0.50 };
         let mut v = Point::new((end.x - start.x) / dt * gain, (end.y - start.y) / dt * gain);
-        let limit = (2.0 * FRICTION * self.area.width() * 1.08).sqrt();
+        let limit = self.speed_limit() * 0.85;
         let scale = limit / speed(v).max(limit);
         v.x *= scale;
         v.y *= scale;
@@ -190,6 +202,7 @@ impl Game {
     pub fn release(&mut self) {
         if self.sweeping {
             self.sweeping = false;
+            self.sweep_time = 0.0;
             return;
         }
         if !self.aiming {
@@ -260,16 +273,8 @@ impl Game {
         self.accumulator += dt.max(0.0);
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
-            let last = self.balls.len() - 1;
-            for (i, b) in self.balls.iter_mut().enumerate() {
-                travel(
-                    b,
-                    if i == last && self.sweep_time > 0.0 {
-                        FRICTION * 0.45
-                    } else {
-                        FRICTION
-                    },
-                );
+            for b in &mut self.balls {
+                travel(b, FRICTION);
                 cushion(b, self.area, self.radius);
             }
             collide(&mut self.balls, self.radius, 0.9);
@@ -287,7 +292,10 @@ impl Game {
         }
     }
     pub fn scenery(&self) -> Vec<Primitive> {
-        let mut out = Vec::new();
+        let mut out = vec![label(
+            Point::new(16.0, 16.0),
+            "Swipe to launch. Hold and rub the cue ahead to speed up.".into(),
+        )];
         for (scale, color) in [
             (1.0, 0xff668eb7),
             (2.0 / 3.0, 0xffe0e2e5),
@@ -375,7 +383,7 @@ mod tests {
         assert!(g.begin(p));
         let t = g.samples[0].1;
         g.sample(
-            Point::new(p.x + velocity * 0.1 / 0.40, p.y),
+            Point::new(p.x + velocity * 0.1 / 0.30, p.y),
             t + Duration::from_millis(100),
         );
         g.release();
@@ -414,24 +422,44 @@ mod tests {
         assert_eq!(g.total(), 5);
     }
     #[test]
-    fn sweeping_extends_without_acceleration() {
-        let mut a = Game::new(1280., 720.);
-        let mut b = Game::new(1280., 720.);
-        throw(&mut a, 250.);
-        throw(&mut b, 250.);
-        let initial = speed(b.balls[0].v);
-        for _ in 0..1000 {
-            if b.flying {
-                b.sweep_time = 0.1;
-            }
-            a.update(STEP);
-            b.update(STEP);
-            assert!(speed(b.balls[0].v) <= initial + 0.01);
-            if !a.flying && !b.flying {
-                break;
-            }
+    fn rubbing_accelerates_only_with_motion_and_preserves_direction() {
+        let mut g = Game::new(1280.0, 720.0);
+        throw(&mut g, 200.0);
+        let cue = g.sweep_center().unwrap();
+        assert!(g.begin(cue));
+        let initial = speed(g.balls[0].v);
+        g.aim(cue);
+        assert_eq!(speed(g.balls[0].v), initial);
+        g.aim(Point::new(0.0, 0.0));
+        g.aim(cue);
+        assert_eq!(speed(g.balls[0].v), initial);
+        for i in 0..80 {
+            g.aim(Point::new(
+                cue.x,
+                cue.y + if i % 2 == 0 { 12.0 } else { -12.0 },
+            ));
         }
-        assert!(b.balls[0].p.x > a.balls[0].p.x);
+        let boosted = speed(g.balls[0].v);
+        assert!(boosted > initial * 1.5);
+        assert!(boosted <= g.speed_limit() * 1.35 + 0.01);
+        assert_eq!(g.balls[0].v.y, 0.0);
+        g.update(STEP);
+        assert!(speed(g.balls[0].v) < boosted);
+        g.release();
+        let released = speed(g.balls[0].v);
+        g.aim(cue);
+        assert_eq!(speed(g.balls[0].v), released);
+        assert_eq!(g.sweep_time, 0.0);
+        g.balls[0].v = Point::new(-100.0, 50.0);
+        let cue = g.sweep_center().unwrap();
+        assert!(g.begin(cue));
+        g.aim(Point::new(cue.x + 8.0, cue.y));
+        assert!(g.balls[0].v.x < -100.0);
+        assert!((g.balls[0].v.y / g.balls[0].v.x + 0.5).abs() < 0.001);
+        g.cancel();
+        let velocity = g.balls[0].v;
+        g.aim(cue);
+        assert_eq!(g.balls[0].v, velocity);
     }
     #[test]
     fn sweep_requires_movement_in_front() {
@@ -475,8 +503,8 @@ mod tests {
         let low = g.velocity();
         g.low_sensitivity = false;
         let normal = g.velocity();
-        assert!((low.x - 200.0).abs() < 0.01);
-        assert!((normal.x - 325.0).abs() < 0.01);
+        assert!((low.x - 150.0).abs() < 0.01);
+        assert!((normal.x - 250.0).abs() < 0.01);
         assert!(
             !g.objects(&[])
                 .iter()
