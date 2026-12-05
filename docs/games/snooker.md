@@ -4,7 +4,7 @@ Single-player desktop challenge: 15 reds, six colours and a cue ball. Desktop im
 
 Drag backward from the cue ball and release. Right-click cancels. Shoot only after all balls stop. Drag gain is 6.25, capped at 700 DIP/s. Click a colour to nominate it during a colour turn (black by default).
 
-The optional thin dashed guide scales with shot speed. Its first leg is capped at 320 DIP (or 60% of the shorter work-area dimension). At the first impact it shows short white-ball and target-ball paths, or a cushion reflection, each limited to 120 DIP scaled by remaining speed. Shared friction, collision impulse and cushion response determine the directions. Branches stop at the next contact or pocket and do not predict collision chains. Prediction runs only while aiming with Aim line enabled.
+The optional thin dashed guide scales with shot speed. Its first leg grows with launch speed up to 85% of the work-area diagonal, capped at 1800 DIP. Rolling resistance can stop a weak shot sooner. Only when that prediction reaches a collision does it show white-ball and target-ball branches, or a cushion reflection. Each branch grows with the speed remaining at impact, up to 30% of the work-area width capped at 400 DIP. Shared friction, collision impulse and cushion response determine the directions. Branches stop at the next contact or pocket and do not predict collision chains. Prediction runs only while aiming with Aim line enabled.
 
 Reds score one, colours two through seven. Alternate red and colour, then clear yellow through black after the final red and its colour. Multiple reds on a red turn score normally. Colours are respotted before clearance.
 

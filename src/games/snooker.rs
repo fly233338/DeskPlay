@@ -495,7 +495,8 @@ impl Game {
         let mut cue = self.balls[0].clone();
         cue.v = self.velocity();
         let limit =
-            320.0_f32.min(self.area.width().min(self.area.height()) * 0.6) * speed(cue.v) / 700.0;
+            (self.area.width().hypot(self.area.height()) * 0.85).min(1800.0) * speed(cue.v) / 700.0;
+        let branch_limit = (self.area.width() * 0.30).min(400.0);
         let first = self.predict_leg(cue.clone(), 0, limit, None);
         dashed(out, cue.p, first.end.p);
         if first.contact {
@@ -503,13 +504,17 @@ impl Game {
             let next = self.predict_leg(
                 first.end.clone(),
                 0,
-                120.0 * speed(first.end.v) / 700.0,
+                branch_limit * speed(first.end.v) / 700.0,
                 first.other.as_ref().map(|(i, _)| *i),
             );
             dashed(out, start, next.end.p);
             if let Some((index, ball)) = first.other {
-                let end =
-                    self.predict_leg(ball.clone(), index, 120.0 * speed(ball.v) / 700.0, Some(0));
+                let end = self.predict_leg(
+                    ball.clone(),
+                    index,
+                    branch_limit * speed(ball.v) / 700.0,
+                    Some(0),
+                );
                 dashed(out, ball.p, end.end.p);
             }
         }
@@ -706,5 +711,45 @@ mod tests {
         wall.v = Point::new(-400.0, 60.0);
         let hit = g.predict_leg(wall, 0, 100.0, None);
         assert!(hit.contact && hit.other.is_none() && hit.end.v.x > 0.0);
+    }
+    #[test]
+    fn stronger_shots_reach_distant_contact_and_extend_branch() {
+        let mut g = Game::new(1280.0, 720.0);
+        for b in &mut g.balls {
+            b.live = false;
+        }
+        g.balls[0] = Ball::new(Point::new(200.0, 300.0));
+        g.balls[1] = Ball::new(Point::new(850.0, 300.0));
+        g.begin(g.balls[0].p);
+        let endpoint = |out: &[Primitive]| {
+            out.iter()
+                .filter_map(|p| {
+                    if let Primitive::Line { to, .. } = p {
+                        Some(to.x)
+                    } else {
+                        None
+                    }
+                })
+                .fold(0.0_f32, f32::max)
+        };
+        g.aim(Point::new(150.0, 300.0));
+        let mut low = vec![];
+        g.preview(&mut low);
+        assert!(
+            endpoint(&low) < 810.0,
+            "weak shot must not invent an impact"
+        );
+        g.aim(Point::new(140.0, 300.0));
+        let mut medium = vec![];
+        g.preview(&mut medium);
+        assert!(
+            endpoint(&medium) > 850.0,
+            "guide should reach the far ball and show its path"
+        );
+        g.aim(Point::new(88.0, 300.0));
+        let mut high = vec![];
+        g.preview(&mut high);
+        assert!(endpoint(&high) > endpoint(&medium) + 100.0);
+        assert!(endpoint(&high) <= 850.0 + 400.0);
     }
 }

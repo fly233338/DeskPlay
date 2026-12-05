@@ -31,6 +31,12 @@ use windows::{
 const ICONS_READY: u32 = WM_APP + 1;
 const FOREGROUND_CHANGED: u32 = WM_APP + 2;
 const HOTKEY: i32 = 1;
+const EXIT_HOTKEY: i32 = 3;
+const EXIT_SHORTCUT: Shortcut = Shortcut {
+    modifiers: 3,
+    key: b'Q' as u32,
+};
+const EVENTS_READY: u32 = WM_APP + 3;
 
 pub enum Event {
     Play,
@@ -77,6 +83,8 @@ thread_local! {
     // Callbacks only enqueue data; no application borrow crosses a reentrant Win32 call.
     static EVENTS: RefCell<VecDeque<NativeEvent>> = const { RefCell::new(VecDeque::new()) };
     static SETTINGS: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
+    static TRAY_MENU_PENDING: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    static QUIT_REQUESTED: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     static CAPTURING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TASKBAR_MESSAGE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static LAYER_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -84,7 +92,31 @@ thread_local! {
     static CONTROL: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
 }
 fn enqueue(event: NativeEvent) {
-    EVENTS.with_borrow_mut(|q| q.push_back(event));
+    let wake = EVENTS.with_borrow_mut(|q| {
+        let empty = q.is_empty();
+        q.push_back(event);
+        empty
+    });
+    if wake {
+        CONTROL.with(|c| unsafe {
+            if !c.get().is_invalid() {
+                let _ = PostMessageW(Some(c.get()), EVENTS_READY, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+}
+fn request_tray_menu() {
+    if !TRAY_MENU_PENDING.with(|v| v.replace(true)) {
+        enqueue(NativeEvent::TrayMenu);
+    }
+}
+fn request_quit() {
+    QUIT_REQUESTED.with(|v| v.set(true));
+    // End the native popup loop, so the global exit shortcut works while a menu is open.
+    unsafe {
+        let _ = EndMenu();
+    }
+    enqueue(NativeEvent::Command(104));
 }
 
 // SAFETY: Windows invokes this on the creating thread. No application pointers cross FFI.
@@ -97,6 +129,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
         return LRESULT(0);
     }
     match message {
+        EVENTS_READY => return LRESULT(0),
         WM_SHOWWINDOW if is_layer && wp.0 == 0 => {
             queue_layers();
             return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
@@ -149,10 +182,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             );
         }
         tray::MESSAGE => match (lp.0 as u32) & 0xffff {
-            windows::Win32::UI::Shell::NIN_SELECT | 1025 | WM_LBUTTONDBLCLK => {
-                enqueue(NativeEvent::OpenPanel)
-            }
-            WM_CONTEXTMENU => enqueue(NativeEvent::TrayMenu),
+            windows::Win32::UI::Shell::NIN_SELECT | 1025 => enqueue(NativeEvent::OpenPanel),
+            WM_CONTEXTMENU => request_tray_menu(),
             _ => {}
         },
         WM_COMMAND => {
@@ -165,7 +196,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
                 id
             }));
         }
-        WM_HOTKEY => enqueue(NativeEvent::Toggle),
+        WM_HOTKEY if wp.0 == EXIT_HOTKEY as usize => request_quit(),
+        WM_HOTKEY if wp.0 == 1 || wp.0 == 2 => enqueue(NativeEvent::Toggle),
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             let mut point = POINT {
                 x: lp.0 as u16 as i16 as i32,
@@ -353,6 +385,7 @@ pub struct Platform {
     settings_page: SettingsPage,
     area_inset: f32,
     _hotkey: Option<Hotkey>,
+    _exit_hotkey: Option<Hotkey>,
     icons: mpsc::Receiver<Vec<Icon>>,
     icon_requests: mpsc::Sender<()>,
     icon_loading: bool,
@@ -376,6 +409,8 @@ pub struct Platform {
 impl Drop for Platform {
     fn drop(&mut self) {
         self.hide();
+        TRAY_MENU_PENDING.with(|v| v.set(false));
+        QUIT_REQUESTED.with(|v| v.set(false));
         unsafe {
             let _ = WTSUnRegisterSessionNotification(self.control.0);
         }
@@ -549,6 +584,11 @@ impl Platform {
                 small,
             )?;
             LAYERS.with(|v| v.set([actor.0, preview.0, scenery.0]));
+            let exit_hotkey = if show_panel {
+                Hotkey::register(control.0, EXIT_HOTKEY, EXIT_SHORTCUT).ok()
+            } else {
+                None
+            };
             let hotkey = if show_panel {
                 Hotkey::register(control.0, HOTKEY, configuration.shortcut).ok()
             } else {
@@ -556,6 +596,9 @@ impl Platform {
             };
             if show_panel && hotkey.is_none() {
                 set_text(status, "Shortcut in use");
+            }
+            if show_panel && exit_hotkey.is_none() {
+                set_text(status, "Exit shortcut in use");
             }
             TASKBAR_MESSAGE.with(|slot| slot.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
             let tray = if show_panel {
@@ -627,6 +670,7 @@ impl Platform {
                 },
                 area_inset: 16.0,
                 _hotkey: hotkey,
+                _exit_hotkey: exit_hotkey,
                 icons: rx,
                 icon_requests,
                 icon_loading: true,
@@ -1045,6 +1089,9 @@ impl Platform {
     }
 
     fn pending_event(&mut self) -> Option<Event> {
+        if QUIT_REQUESTED.with(|v| v.get()) {
+            return Some(Event::Quit);
+        }
         while let Some(event) = EVENTS.with_borrow_mut(|q| q.pop_front()) {
             return Some(match event {
                 NativeEvent::Command(1) => Event::Play,
@@ -1115,12 +1162,19 @@ impl Platform {
                     continue;
                 }
                 NativeEvent::TrayMenu => {
-                    let active = unsafe { IsWindowVisible(self.scenery.0).as_bool() };
-                    if let Some(tray) = &self.tray {
-                        let command = tray.menu(active);
-                        if command != 0 {
-                            enqueue(NativeEvent::Command(command));
-                        }
+                    let active = self.layer_positions[2].is_some();
+                    let command = self.tray.as_ref().map_or(0, |tray| tray.menu(active));
+                    TRAY_MENU_PENDING.with(|v| v.set(false));
+                    if QUIT_REQUESTED.with(|v| v.get()) || command == 104 {
+                        return Some(Event::Quit);
+                    }
+                    // TrackPopupMenu returns the selection directly; never enqueue a duplicate WM_COMMAND.
+                    match command {
+                        100 => self.open_panel(),
+                        101 => return Some(Event::Toggle),
+                        102 => return Some(Event::Restart),
+                        103 => self.open_settings(),
+                        _ => {}
                     }
                     continue;
                 }
@@ -1265,6 +1319,12 @@ impl Platform {
         candidate: Settings,
         persist: impl FnOnce() -> std::io::Result<()>,
     ) -> bool {
+        if candidate.shortcut == EXIT_SHORTCUT {
+            if let Some(form) = &self.settings_window {
+                form.error("Ctrl+Alt+Q is reserved for Exit");
+            }
+            return false;
+        }
         let changed = self
             ._hotkey
             .as_ref()

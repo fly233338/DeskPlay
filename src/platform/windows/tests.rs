@@ -350,6 +350,72 @@ fn native_lifecycle_and_measurements() {
         cpu_seconds() - cpu
     );
     platform.hide();
+    // A synchronous Shell-style callback can arrive while GetMessage is waiting.
+    // It must post a wake itself, without needing another mouse click.
+    pump();
+    while platform.pending_event().is_some() {}
+    let owner = platform.control.0.0 as usize;
+    let sender = std::thread::spawn(move || unsafe {
+        let hwnd = HWND(owner as *mut _);
+        SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(2)), Some(LPARAM(0)));
+        std::thread::sleep(Duration::from_millis(50));
+        // Bounded failure sentinel: an absent wake fails the assertion rather than hanging the test.
+        let _ = PostMessageW(Some(hwnd), EVENTS_READY, WPARAM(99), LPARAM(0));
+    });
+    let mut wake = MSG::default();
+    assert!(
+        unsafe {
+            GetMessageW(
+                &mut wake,
+                Some(platform.control.0),
+                EVENTS_READY,
+                EVENTS_READY,
+            )
+        }
+        .as_bool()
+    );
+    assert_eq!(wake.wParam.0, 0);
+    sender.join().unwrap();
+    assert!(matches!(platform.pending_event(), Some(Event::Hide)));
+    pump();
+    while platform.pending_event().is_some() {}
+    request_tray_menu();
+    request_tray_menu();
+    assert_eq!(
+        EVENTS.with_borrow(|q| q
+            .iter()
+            .filter(|e| matches!(e, NativeEvent::TrayMenu))
+            .count()),
+        1
+    );
+    assert!(platform.pending_event().is_none()); // No tray is installed by this offscreen test.
+    let written = std::cell::Cell::new(false);
+    assert!(!platform.save_settings(
+        Settings {
+            shortcut: EXIT_SHORTCUT,
+            ..Settings::default()
+        },
+        || {
+            written.set(true);
+            Ok(())
+        }
+    ));
+    assert!(!written.get());
+    CAPTURING.with(|v| v.set(true));
+    enqueue(NativeEvent::OpenPanel);
+    unsafe {
+        SendMessageW(
+            platform.control.0,
+            WM_HOTKEY,
+            Some(WPARAM(EXIT_HOTKEY as usize)),
+            Some(LPARAM(0)),
+        );
+    }
+    assert!(
+        matches!(platform.pending_event(), Some(Event::Quit)),
+        "exit must precede queued panel/menu actions even during shortcut capture"
+    );
+    CAPTURING.with(|v| v.set(false));
     let handles = [
         platform.control.0,
         platform.actor.0,

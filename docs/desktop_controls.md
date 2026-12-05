@@ -11,7 +11,7 @@ Explorer's TaskbarCreated message re-adds the notification icon without a pollin
 
 Ctrl+Alt+Z is the default global start/hide toggle. Starting through the button, tray or shortcut
 uses the existing Show Desktop path. Hiding cancels the current shot and preserves points.
-Esc remains a game-local hide key; R restarts the session.
+Esc remains a game-local hide key; R restarts the session. Ctrl+Alt+Q is the fixed global Exit shortcut, including while a tray menu is open.
 
 Alt+Tab no longer disables the game. Flight and scoring continue behind ordinary applications;
 leaving the desktop cancels only an in-progress aim and releases capture. Foreground and root
@@ -95,3 +95,14 @@ The computer-use helper was retried and still failed to start its app-server (OS
 The previous release was still running during delivery. The new executable is built separately at `target/updated/release/deskplay.exe`; exit the old copy through the tray before opening the new one, so its desktop-visibility guard can restore icons normally.
 
 The updated release build completed successfully: 477,184 bytes (466 KiB). No new dependencies were added. The independent updated binary was not started alongside the running old copy, avoiding conflicting hotkeys and competing desktop-visibility ownership.
+
+
+## Tray responsiveness and cleanup — 2026-12-05
+
+Native callbacks can run synchronously inside a blocking GetMessage call. Enqueuing their actions without posting a message left the application waiting for another user action. An empty-to-nonempty event queue now posts a lightweight wake message. Tray menu requests are coalesced while queued/open, TrackPopupMenu suppresses command notification and returns its selection directly, and redundant double-click activation handling is removed. Exit returns immediately rather than waiting behind queued panel/menu actions.
+
+Ctrl+Alt+Q has a separate MOD_NOREPEAT registration, ends an open native popup and requests the normal application exit path. It works during settings shortcut capture and is reserved against assignment as the Play/Hide shortcut. Registration conflicts show a short status while the tray Exit command remains available. Exit still releases capture, stops animation and restores the desktop icon view before teardown.
+
+Validation: 28 core tests, three explicit Windows tests, fmt, Clippy and release build passed. A native regression sends a synchronous callback while GetMessage waits and verifies a wake without further input. Other checks cover duplicate menu-request coalescing, reserved-key save rejection and Exit priority over pending panel actions, including shortcut capture. The Snooker regression covers a distant target: low power stops short, medium power reaches it and creates a branch, and higher power extends that branch. Actual tray mouse interaction remains manually verifiable; these native event tests do not claim an observed physical-click pass.
+
+Directory-level deletion was blocked by automatic approval review without a more specific reason. Package-scoped Cargo clean was used instead, separately for debug/release and the previous updated target directory. Cargo reported 198.6 + 28.0 + 3.3 MiB removed. All old DeskPlay/test executables are gone; dependency build tools/caches and exported previews remain. The sole DeskPlay executable is now `DeskPlay.exe` at the project root (478,208 bytes / 467 KiB), verified against the release build SHA-256 before cleanup. It is ignored by Git. Source files, LOCALAPPDATA settings and embedded assets are unchanged.

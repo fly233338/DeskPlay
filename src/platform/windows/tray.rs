@@ -72,13 +72,13 @@ impl Tray {
                 let _ = AppendMenuW(menu, flags, id, title);
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, 104, w!("Exit"));
+            let _ = AppendMenuW(menu, MF_STRING, 104, w!("Exit\tCtrl+Alt+Q"));
             let mut point = POINT::default();
             let _ = GetCursorPos(&mut point);
             let _ = SetForegroundWindow(self.data.hWnd);
             let command = TrackPopupMenu(
                 menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                 point.x,
                 point.y,
                 None,
