@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🐟 DeskPlay
+<img src="assets/deskplay.png" width="96" height="96" alt="DeskPlay" />
+
+# DeskPlay
 
 ### 摸鱼，还是摸鱼。
 
