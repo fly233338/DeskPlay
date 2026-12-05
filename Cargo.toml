@@ -2,6 +2,10 @@
 name = "deskplay"
 version = "0.1.0"
 edition = "2024"
+description = "Lightweight Windows desktop games that turn desktop icons into playable objects."
+license = "MIT"
+repository = "https://github.com/fly233338/DeskPlay"
+readme = "README.md"
 publish = false
 
 [dependencies]
