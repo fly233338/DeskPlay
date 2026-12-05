@@ -25,9 +25,12 @@ cargo build --release
 .\target\release\deskplay.exe
 ```
 
-Show the desktop before Play or Ctrl+Alt+H. Drag backward and release to throw;
+Click Play to show the desktop and enter the game automatically. Ctrl+Alt+H resumes only
+when the desktop is available. Drag backward and release to throw;
 right-click cancels aiming, Esc hides during game interaction. Close the panel to exit.
-The panel title area is draggable. The overlay never minimizes another application.
+The panel title area is draggable. Explicit Play uses Shell.MinimizeAll; the global shortcut
+does not minimize other applications. Foreground events complete startup without polling;
+a one-shot timeout cancels an unsuccessful start. Hide/quit do not restore other applications.
 
 Ordinary tests cover click-vs-drag (including off-center clicks), force limiting,
 trajectory agreement, reset and hidden-session state. The offline panel preview is
@@ -71,3 +74,10 @@ stages. No requirements document or README was created or changed.
 Native references: [layered window behavior](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features),
 [Shell image cache](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellitemimagefactory-getimage),
 [process-local IME opt-out](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immdisableime).
+
+## One-click Play follow-up
+
+Play now requests the desktop through the Windows Shell and automatically starts when the
+desktop reaches the foreground. Hide cancels a pending start. This replaces the previous
+manual Show Desktop prerequisite for the button. Interactive Shell-transition verification
+remains pending; compilation and core state checks are run for this change.

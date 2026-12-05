@@ -27,6 +27,17 @@ impl Drop for ItemId {
     }
 }
 
+/// Explicit Play action only: ask Explorer to show the desktop, without injecting keys.
+pub fn show_desktop() -> Result<()> {
+    // SAFETY: interfaces stay on the calling UI thread and drop before its COM apartment.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _apartment = Apartment;
+        let shell: IShellDispatch = CoCreateInstance(&Shell, None, CLSCTX_INPROC_SERVER)?;
+        shell.MinimizeAll()
+    }
+}
+
 pub fn load_icons() -> Result<Vec<Icon>> {
     // SAFETY: this function runs on a dedicated worker. COM objects never leave that thread;
     // the apartment outlives all interfaces and returned data consists only of owned pixels.

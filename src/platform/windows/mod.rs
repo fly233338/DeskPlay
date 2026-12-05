@@ -35,6 +35,7 @@ pub enum Event {
     Tick,
     Foreground,
     Environment,
+    StartExpired,
     Icons(Vec<Icon>),
     Quit,
 }
@@ -47,6 +48,7 @@ enum NativeEvent {
     Tick,
     Foreground,
     Environment,
+    StartExpired,
     Icons,
     Quit,
 }
@@ -109,6 +111,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
         }
         WM_RBUTTONDOWN | WM_CAPTURECHANGED | WM_CANCELMODE => enqueue(NativeEvent::Cancel),
         WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => enqueue(NativeEvent::Hide),
+        WM_TIMER if wp.0 == 2 => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), 2);
+            }
+            enqueue(NativeEvent::StartExpired);
+        }
         WM_TIMER => enqueue(NativeEvent::Tick),
         FOREGROUND_CHANGED => enqueue(NativeEvent::Foreground),
         ICONS_READY => enqueue(NativeEvent::Icons),
@@ -437,6 +445,33 @@ impl Platform {
         }
     }
 
+    /// Only explicit Play requests may minimize other applications. Shell transitions are
+    /// asynchronous: foreground events complete the start; one timeout prevents a stale request.
+    pub fn show_desktop(&self) -> Result<()> {
+        desktop::show_desktop()?;
+        unsafe {
+            let _ = ShowWindow(self.control.0, SW_MINIMIZE);
+            // The Play click explicitly authorizes focusing the desktop for this session.
+            let _ = SetForegroundWindow(GetShellWindow());
+            if SetTimer(Some(self.control.0), 2, 2000, None) == 0 {
+                return Err(windows::core::Error::from_thread());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish_start(&self, failed: bool) {
+        unsafe {
+            let _ = KillTimer(Some(self.control.0), 2);
+            if failed {
+                let _ = ShowWindow(self.control.0, SW_SHOWNOACTIVATE);
+            }
+        }
+        if failed {
+            self.status("Try Play again");
+        }
+    }
+
     /// Refresh geometry without activating an overlay or displacing another application.
     pub fn prepare_game(&mut self) -> Result<bool> {
         if !self.desktop_available() {
@@ -482,6 +517,13 @@ impl Platform {
             if pid == GetCurrentProcessId() {
                 return true;
             }
+            self.desktop_is_foreground()
+        }
+    }
+
+    pub fn desktop_is_foreground(&self) -> bool {
+        unsafe {
+            let hwnd = GetForegroundWindow();
             let mut name = [0u16; 128];
             let len = GetClassNameW(hwnd, &mut name);
             matches!(
@@ -525,6 +567,7 @@ impl Platform {
         Ok(())
     }
     pub fn hide(&mut self) {
+        self.finish_start(false);
         let _ = self.animate(false);
         self.release_capture();
         unsafe {
@@ -651,6 +694,7 @@ impl Platform {
                 NativeEvent::Tick => Event::Tick,
                 NativeEvent::Foreground => Event::Foreground,
                 NativeEvent::Environment => Event::Environment,
+                NativeEvent::StartExpired => Event::StartExpired,
                 NativeEvent::Icons => match self.icons.try_recv() {
                     Ok(icons) => Event::Icons(icons),
                     Err(_) => continue,
