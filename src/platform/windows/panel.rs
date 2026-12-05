@@ -102,7 +102,12 @@ thread_local! { static SHORTCUT: std::cell::RefCell<String> = std::cell::RefCell
 pub fn set_shortcut(value: &str) {
     SHORTCUT.with_borrow_mut(|s| *s = value.to_owned());
 }
+thread_local! { static GAME: std::cell::RefCell<(String,String)> = std::cell::RefCell::new(("Basketball".into(),"Take a shot.".into())); }
+pub fn set_game(name: &str, hint: &str) {
+    GAME.with_borrow_mut(|g| *g = (name.into(), hint.into()));
+}
 fn content(dc: HDC, scale: f32) {
+    let (name, hint) = GAME.with_borrow(Clone::clone);
     background(dc, (WIDTH * scale) as i32, (HEIGHT * scale) as i32);
     rounded(
         dc,
@@ -122,7 +127,7 @@ fn content(dc: HDC, scale: f32) {
     );
     text(
         dc,
-        "IconHoop",
+        &name,
         rect(scale, 70.0, 78.0, 180.0, 28.0),
         17.0,
         scale,
@@ -131,7 +136,7 @@ fn content(dc: HDC, scale: f32) {
     );
     text(
         dc,
-        "Take a shot.",
+        &hint,
         rect(scale, 70.0, 107.0, 180.0, 20.0),
         11.0,
         scale,

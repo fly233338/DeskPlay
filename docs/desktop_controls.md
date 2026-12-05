@@ -3,7 +3,7 @@
 ## Interface and lifecycle
 
 The main panel is 320 × 232 DIP with the existing dark rounded style. Previous/next arrows
-cycle the implemented game list, currently just IconHoop; they do not restart the session.
+select the implemented game list. Selection ends the current session; Play starts the selected game.
 Closing the panel hides it to the tray. The tray's Open, Play/Hide, Restart, Settings and Exit
 commands distinguish hiding a game, hiding a panel and terminating the process. The first panel
 close has a short tray notification. Exit tears down overlays, hooks, timers, tray and hotkeys.
@@ -32,8 +32,7 @@ A separate compact native page contains only:
 Save applies changes and writes UTF-8 settings.ini under LOCALAPPDATA/DeskPlay. Defaults edits
 only the draft; closing discards unsaved changes. Shortcut registration is staged before saving:
 a conflict or persistence error leaves the old registration and live settings intact. No database,
-UI runtime, global keyboard hook, audio, startup service or extra theme was added. Image-source
-changes wait until a ready ball, and aim-line visibility applies immediately.
+UI runtime, global keyboard hook, audio, startup service or extra theme was added. Object and Aim line currently apply only to Basketball.
 
 Main/settings controls reflow on DPI messages. Keyboard focus and native button accessibility
 are retained. The settings shortcut is captured only while its focused button is listening.
@@ -59,5 +58,15 @@ Actual tray clicks, keyboard navigation, Alt+Tab/Win+D composition, lock/resume 
 therefore remain manual acceptance items. Multiple monitors, Windows 11 and other DPI values
 are not claimed verified. Native API/style tests do not replace that interactive validation.
 
-See [IconHoop](games/icon_hoop.md) for gameplay and [artwork provenance](../assets/icon_hoop/provenance.md)
+See [Basketball](games/basketball.md) for gameplay and [artwork provenance](../assets/basketball/provenance.md)
 for the built-in ImageGen prompts and embedded PNG assets.
+
+## Multi-game update
+
+The arrows select Basketball or Snooker; selection ends the current game and Play starts the selected one. The native platform consumes only generic drawing data. The application dispatches to concrete game types; no plugin framework or additional dependencies are introduced.
+
+On entry, finish the asynchronous icon read before temporarily hiding Explorer's desktop list view. A scoped visibility guard restores the view on Hide, Esc, selection change, normal exit or a returned error. Originally hidden icons stay hidden. This does not modify the persisted desktop-icon preference, files, or item positions. Alt+Tab keeps both the game and the temporary hiding active. Suspend releases the visibility guard and resume reacquires it. Forced termination cannot run cleanup; no watchdog is installed.
+
+The current settings form is unchanged: the shortcut controls the selected game, while Object and Aim line remain Basketball options.
+
+First-batch checks: 18 ordinary tests plus three explicit Windows tests passed, including hiding/restoring the real Shell view, reading eight current icons, and unchanged GDI/USER handle counts over 100 offscreen lifecycle cycles. Live game mouse interaction remains unverified. Earlier binary and memory measurements above describe the previous release.

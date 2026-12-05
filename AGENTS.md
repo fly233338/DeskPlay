@@ -1,6 +1,6 @@
 # Project Overview
 
-**DeskPlay** is a lightweight, open-source collection of desktop toys that turn desktop icons into interactive game objects. Target Windows 10/11 first. Implement **IconHoop** (basketball) first, followed by **IconBilliards** (billiards) and **IconCurl** (curling). Use the `Icon<Game>` naming convention for individual games.
+**DeskPlay** is a lightweight, open-source collection of desktop toys that turn desktop icons into interactive game objects. Target Windows 10/11 first. Implement **Basketball**, **Snooker**, and **Curling**. Use these plain game names without an `Icon` prefix.
 
 ## Workflow
 
@@ -43,13 +43,13 @@ src/
     windows/              # Native desktop access, windows, overlay, and input
   shared/                 # Game-independent helpers and reusable capabilities
   games/
-    icon_hoop/            # Basketball
-    icon_billiards/       # Future: billiards
-    icon_curl/            # Future: curling
+    basketball/            # Basketball
+    snooker.rs        # Future: billiards
+    curling.rs             # Future: curling
 tests/                    # Integration tests, when needed
 ```
 
-The application coordinates the active game and platform services. Keep the host/game interface small; introduce lifecycle, input, update, and rendering operations only as needed. Implement IconHoop first, and extract further common functionality when subsequent games demonstrate actual reuse.
+The application coordinates the active game and platform services. Keep the host/game interface small; introduce lifecycle, input, update, and rendering operations only as needed. Implement Basketball first, and extract further common functionality when subsequent games demonstrate actual reuse.
 
 ## Architecture Evolution
 

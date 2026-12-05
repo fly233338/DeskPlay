@@ -69,10 +69,19 @@ pub fn load_icons() -> Result<IconLoad> {
         }
         let folder: IShellFolder = view.GetFolder()?;
         let count = view.ItemCount(SVGIO_ALLVIEW)?.min(128);
-        let mut icons = Vec::with_capacity(8);
+        let mut icons = Vec::with_capacity(22);
+        let mut order: Vec<i32> = (0..count).collect();
+        let mut random = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        for i in (1..order.len()).rev() {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            order.swap(i, (random as usize) % (i + 1));
+        }
         let (mut inspected, mut filtered, mut failed) = (0, 0, 0);
         let mut first_error = None;
-        for index in 0..count {
+        for index in order {
             inspected += 1;
             let result = (|| -> Result<Option<Icon>> {
                 let id = ItemId(view.Item(index)?);
@@ -107,7 +116,7 @@ pub fn load_icons() -> Result<IconLoad> {
                     first_error.get_or_insert_with(|| error.to_string());
                 }
             }
-            if icons.len() == 8 {
+            if icons.len() == 22 {
                 break;
             }
         }
@@ -268,6 +277,56 @@ fn copy_pixels(bitmap: &Bitmap) -> Option<Icon> {
     }
 }
 
+/// Owns only the temporary visibility change, never Explorer's persisted folder flags.
+pub struct DesktopVisibility {
+    window: windows::Win32::Foundation::HWND,
+    restore: bool,
+}
+impl DesktopVisibility {
+    pub fn acquire() -> Result<Self> {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        // SAFETY: COM interfaces remain in this apartment; the borrowed Explorer HWND is not destroyed.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let _apartment = Apartment;
+            let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+            let empty = VARIANT::default();
+            let mut id = 0;
+            let dispatch =
+                shell.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut id, SWFO_NEEDDISPATCH)?;
+            let provider: IServiceProvider = dispatch.cast()?;
+            let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser)?;
+            let view = browser.QueryActiveShellView()?;
+            let parent = view.GetWindow()?;
+            let window =
+                FindWindowExW(Some(parent), None, windows::core::w!("SysListView32"), None)?;
+            let restore = IsWindowVisible(window).as_bool();
+            let guard = Self { window, restore };
+            if restore {
+                let _ = ShowWindow(window, SW_HIDE);
+            }
+            if IsWindowVisible(window).as_bool() {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_FAIL,
+                    "Could not hide desktop icons",
+                ));
+            }
+            Ok(guard)
+        }
+    }
+}
+impl Drop for DesktopVisibility {
+    fn drop(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        // SAFETY: restore only the view this guard hid; Explorer may have destroyed it meanwhile.
+        unsafe {
+            if self.restore && IsWindow(Some(self.window)).as_bool() {
+                let _ = ShowWindow(self.window, SW_SHOWNA);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,7 +348,7 @@ mod tests {
     fn shell_cache_probe() {
         match load_icons() {
             Ok(result) => {
-                assert!(result.icons.len() <= 8);
+                assert!(result.icons.len() <= 22);
                 println!("Shell icon probe: {}", result.summary);
                 for (index, icon) in result.icons.iter().enumerate() {
                     assert!(
@@ -305,5 +364,21 @@ mod tests {
             }
             Err(error) => panic!("Shell cache probe failed: {error}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+    #[test]
+    #[ignore = "Briefly hides and restores the real desktop icon view"]
+    fn desktop_visibility_restores() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let guard = DesktopVisibility::acquire().unwrap();
+        let hwnd = guard.window;
+        let original = guard.restore;
+        assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
+        drop(guard);
+        assert_eq!(unsafe { IsWindowVisible(hwnd) }.as_bool(), original);
     }
 }

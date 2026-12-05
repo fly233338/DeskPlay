@@ -1,4 +1,4 @@
-# IconHoop
+# Basketball
 
 See [desktop controls](../desktop_controls.md) for the tray, settings and current validation results.
 

@@ -84,6 +84,35 @@ impl Surface {
         }
     }
 
+    fn ring(&mut self, p: Point, radius: f32, color: u32, stroke: f32) {
+        if stroke <= 0.0 {
+            self.circle(p.x, p.y, radius, color);
+            return;
+        }
+        let width = self.width;
+        let height = self.height;
+        for y in
+            ((p.y - radius - 1.0) as i32).max(0)..=((p.y + radius + 1.0) as i32).min(height - 1)
+        {
+            for x in
+                ((p.x - radius - 1.0) as i32).max(0)..=((p.x + radius + 1.0) as i32).min(width - 1)
+            {
+                let d = (x as f32 + 0.5 - p.x).hypot(y as f32 + 0.5 - p.y);
+                let coverage =
+                    (0.5 + stroke * 0.5 - (d - radius + stroke * 0.5).abs()).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    blend(
+                        &mut self.pixels()[(y * width + x) as usize],
+                        color,
+                        coverage,
+                    );
+                }
+            }
+        }
+    }
+    pub fn size(&self) -> (i32, i32) {
+        (self.width, self.height)
+    }
     pub fn read_native_icon(handle: HICON) -> Result<Icon> {
         let mut surface = Self::new(64, 64)?;
         surface.clear();
@@ -182,6 +211,31 @@ impl Surface {
         let map = |p: Point| Point::new(p.x * scale - offset.x, p.y * scale - offset.y);
         for primitive in primitives {
             match primitive {
+                Primitive::Circle {
+                    center,
+                    radius,
+                    color,
+                    width,
+                } => self.ring(map(*center), radius * scale, *color, width * scale),
+                Primitive::Line {
+                    from,
+                    to,
+                    color,
+                    width,
+                } => {
+                    let a = map(*from);
+                    let b = map(*to);
+                    let n = a.distance(b).ceil().max(1.0) as usize;
+                    for i in 0..=n {
+                        let t = i as f32 / n as f32;
+                        self.circle(
+                            a.x + (b.x - a.x) * t,
+                            a.y + (b.y - a.y) * t,
+                            width * scale * 0.5,
+                            *color,
+                        );
+                    }
+                }
                 Primitive::Image { at, size, image } => {
                     self.image(image, map(*at), Point::new(size.x * scale, size.y * scale))
                 }
@@ -227,6 +281,12 @@ impl Surface {
                     }
                 }
             }
+        }
+        if !primitives
+            .iter()
+            .any(|p| matches!(p, Primitive::Text { .. }))
+        {
+            return;
         }
         // GDI writes RGB but no alpha for text. Convert its antialiased white mask to BGRA.
         for pixel in self.pixels() {

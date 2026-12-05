@@ -205,7 +205,7 @@ fn native_lifecycle_and_measurements() {
         }
     }
     if let Some(icons) = icons {
-        assert!(icons.len() <= 8);
+        assert!(icons.len() <= 22);
         println!("Background Shell sample: {} desktop icons", icons.len());
         platform.set_icon(icons.first());
         platform.draw(position, 24.0, &[]).unwrap();

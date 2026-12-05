@@ -30,6 +30,18 @@ pub struct Dot {
 
 #[derive(Clone)]
 pub enum Primitive {
+    Circle {
+        center: Point,
+        radius: f32,
+        color: u32,
+        width: f32,
+    },
+    Line {
+        from: Point,
+        to: Point,
+        color: u32,
+        width: f32,
+    },
     Image {
         at: Point,
         size: Point,

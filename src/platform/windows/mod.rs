@@ -1,4 +1,5 @@
 mod desktop;
+pub use desktop::DesktopVisibility;
 mod images;
 mod panel;
 mod renderer;
@@ -48,6 +49,7 @@ pub enum Event {
     Quit,
     Suspend(bool),
     SaveSettings(Settings),
+    SelectGame(i32),
 }
 enum NativeEvent {
     Command(u16),
@@ -629,6 +631,37 @@ impl Platform {
         )
     }
 
+    pub fn game_title(&self, name: &str, hint: &str) {
+        panel::set_game(name, hint);
+        unsafe {
+            let _ = InvalidateRect(Some(self.control.0), None, false);
+        }
+    }
+    pub fn icons_pending(&self) -> bool {
+        self.icon_loading
+    }
+    /// Reuses one bitmap for all moving objects; transparent pixels remain click-through.
+    pub fn draw_objects(&mut self, primitives: &[Primitive]) -> Result<()> {
+        let w = self.area.rect.right - self.area.rect.left;
+        let h = self.area.rect.bottom - self.area.rect.top;
+        if self.actor_surface.size() != (w, h) {
+            self.actor_surface = Surface::new(w, h)?;
+            unsafe {
+                SetWindowRgn(self.actor.0, None, false);
+            }
+        }
+        self.actor_surface
+            .scene(primitives, self.area.scale, Point::default());
+        self.actor_surface
+            .present(self.actor.0, self.area.rect.left, self.area.rect.top)?;
+        unsafe {
+            if !IsWindowVisible(self.actor.0).as_bool() {
+                let _ = ShowWindow(self.actor.0, SW_SHOWNOACTIVATE);
+            }
+            let _ = ShowWindow(self.preview.0, SW_HIDE);
+        }
+        Ok(())
+    }
     pub fn status(&self, value: &str) {
         let wide: Vec<_> = value.encode_utf16().chain(Some(0)).collect();
         unsafe {
@@ -944,7 +977,8 @@ impl Platform {
                     self.open_settings();
                     continue;
                 }
-                NativeEvent::Command(4 | 5) => continue, // One implemented game: cycling returns IconHoop.
+                NativeEvent::Command(4) => Event::SelectGame(-1),
+                NativeEvent::Command(5) => Event::SelectGame(1),
                 NativeEvent::CloseSettings | NativeEvent::Command(16) => {
                     self.settings_window = None;
                     continue;
@@ -1061,6 +1095,16 @@ impl Platform {
         let mut max = Point::new(0.0, 0.0);
         for primitive in primitives {
             let (a, b) = match primitive {
+                Primitive::Circle { center, radius, .. } => (
+                    Point::new(center.x - radius, center.y - radius),
+                    Point::new(center.x + radius, center.y + radius),
+                ),
+                Primitive::Line {
+                    from, to, width, ..
+                } => (
+                    Point::new(from.x.min(to.x) - width, from.y.min(to.y) - width),
+                    Point::new(from.x.max(to.x) + width, from.y.max(to.y) + width),
+                ),
                 Primitive::Image { at, size, .. } => {
                     (*at, Point::new(at.x + size.x, at.y + size.y))
                 }

@@ -1,4 +1,4 @@
-# IconHoop artwork
+# Basketball artwork
 
 Generated on 2026-12-05 using the built-in ImageGen tool, with genuine transparent backgrounds.
 No external photographs or brand assets were used. The generated originals were preserved;
