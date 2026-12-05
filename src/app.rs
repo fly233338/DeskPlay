@@ -1,11 +1,19 @@
+mod settings;
+use crate::shared::settings::Settings;
 use crate::{
     games::icon_hoop::{Game, Phase, RADIUS},
     shared::{Dot, Icon, Point},
 };
+use std::sync::Arc;
 
 pub struct App {
-    pub visible: bool,
+    pub active: bool,
     starting: bool,
+    suspended: bool,
+    configuration: Settings,
+    ball_image: Option<Icon>,
+    hoop_image: Option<Arc<Icon>>,
+    object_dirty: bool,
     pub game: Game,
     pub icons: Vec<Icon>,
     pub dots: Vec<Dot>,
@@ -17,8 +25,13 @@ pub struct App {
 impl App {
     pub fn new(width: f32, height: f32) -> Self {
         Self {
-            visible: false,
+            active: false,
             starting: false,
+            suspended: false,
+            configuration: Settings::default(),
+            ball_image: None,
+            hoop_image: None,
+            object_dirty: true,
             game: Game::new(width, height),
             icons: Vec::new(),
             dots: Vec::with_capacity(120),
@@ -28,7 +41,7 @@ impl App {
         }
     }
     pub fn hide(&mut self) {
-        self.visible = false;
+        self.active = false;
         self.starting = false;
         self.game.reset();
     }
@@ -36,11 +49,15 @@ impl App {
         self.game.resize(width, height);
         self.scene_key = None;
         self.sprite_shot = None;
-        self.visible = true;
+        self.active = true;
         self.starting = false;
     }
     pub fn frame(&mut self) -> (Point, f32) {
-        self.game.trajectory(&mut self.dots);
+        if self.configuration.trajectory {
+            self.game.trajectory(&mut self.dots);
+        } else {
+            self.dots.clear();
+        }
         (self.game.position, RADIUS)
     }
     fn render(
@@ -53,9 +70,13 @@ impl App {
             self.icons = icons;
             self.sprite_shot = None;
         }
+        if self.object_dirty && self.game.phase == Phase::Ready {
+            self.sprite_shot = None;
+            self.object_dirty = false;
+        }
         if self.sprite_shot != Some(self.game.shot_id) {
-            let icon = if self.icons.is_empty() {
-                None
+            let icon = if self.configuration.basketball || self.icons.is_empty() {
+                self.ball_image.as_ref()
             } else {
                 self.icons
                     .get((self.game.shot_id - 1) as usize % self.icons.len())
@@ -65,7 +86,19 @@ impl App {
         }
         let key = (self.game.score, self.game.feedback());
         if self.scene_key != Some(key) {
-            platform.set_scene(&self.game.scenery())?;
+            let mut scene = self.game.scenery();
+            if let Some(image) = &self.hoop_image {
+                let (at, size) = self.game.sprite_bounds();
+                scene.insert(
+                    0,
+                    crate::shared::Primitive::Image {
+                        at,
+                        size,
+                        image: image.clone(),
+                    },
+                );
+            }
+            platform.set_scene(&scene)?;
             self.scene_key = Some(key);
         }
         let (position, radius) = self.frame();
@@ -74,17 +107,25 @@ impl App {
 }
 
 pub fn run() -> windows::core::Result<()> {
-    use crate::platform::windows::{Event, Platform};
+    use crate::platform::windows::{Event, Platform, decode_image};
     use std::time::Instant;
-    let mut platform = Platform::new()?;
+    let configuration = settings::load();
+    let mut platform = Platform::new(configuration)?;
     let (width, height) = platform.dimensions();
     let mut app = App::new(width, height);
+    app.configuration = configuration;
+    app.ball_image = Some(decode_image(include_bytes!(
+        "../assets/icon_hoop/basketball.png"
+    ))?);
+    app.hoop_image = Some(Arc::new(decode_image(include_bytes!(
+        "../assets/icon_hoop/hoop.png"
+    ))?));
     let mut last_tick = Instant::now();
     loop {
-        let event = platform.next_event()?;
-        match event {
+        let mut restack = false;
+        match platform.next_event()? {
             Event::Quit => break,
-            Event::Play => {
+            Event::Play | Event::Toggle if !app.active && !app.starting => {
                 app.hide();
                 platform.hide();
                 app.starting = true;
@@ -94,43 +135,82 @@ pub fn run() -> windows::core::Result<()> {
                     platform.finish_start(true);
                 }
             }
+            Event::Play if app.active => {
+                platform.show_desktop()?;
+                platform.finish_start(false);
+                restack = true;
+            }
             Event::StartExpired if app.starting => {
                 app.starting = false;
                 platform.finish_start(true);
             }
             Event::Foreground if app.starting => {}
-            Event::Toggle if !app.visible && !app.starting => {
-                if platform.prepare_game()? {
-                    let (w, h) = platform.dimensions();
-                    app.resume(w, h);
-                    platform.refresh_icons();
-                    platform.status("Playing");
+            Event::Hide | Event::Toggle => {
+                app.hide();
+                platform.hide();
+                platform.status("Hidden");
+            }
+            Event::Foreground if app.active && !app.suspended => {
+                if !platform.desktop_available() && app.game.cancel_aim() {
+                    platform.release_capture();
+                }
+                restack = true;
+            }
+            Event::Suspend(suspended) => {
+                app.suspended = suspended;
+                app.starting = false;
+                if suspended {
+                    platform.hide();
+                } else if app.active {
+                    platform.refresh_geometry()?;
+                    let size = platform.dimensions();
+                    if app.game.dimensions() != size {
+                        app.game.resize(size.0, size.1);
+                    }
+                    app.scene_key = None;
+                    app.sprite_shot = None;
+                    last_tick = Instant::now();
+                    platform.animate(app.game.phase == Phase::Flying)?;
+                    restack = true;
                 }
             }
-            Event::Hide | Event::Toggle | Event::Environment => {
-                app.hide();
-                platform.hide();
-                platform.status("Hidden");
+            Event::Environment => {
+                platform.refresh_geometry()?;
+                if app.active {
+                    let size = platform.dimensions();
+                    if app.game.dimensions() != size {
+                        platform.release_capture();
+                        platform.animate(false)?;
+                        app.game.resize(size.0, size.1);
+                    }
+                    app.scene_key = None;
+                    app.sprite_shot = None;
+                    restack = true;
+                }
             }
-            Event::Foreground if app.visible && !platform.desktop_available() => {
-                app.hide();
-                platform.hide();
-                platform.status("Hidden");
+            Event::SaveSettings(candidate) => {
+                if platform.save_settings(candidate, || settings::save(candidate)) {
+                    if app.configuration.basketball != candidate.basketball {
+                        app.object_dirty = true;
+                    }
+                    app.configuration = candidate;
+                    restack = true;
+                }
             }
-            Event::Restart if app.visible => {
+            Event::Restart if app.active => {
                 app.game.restart();
                 platform.release_capture();
                 platform.animate(false)?;
             }
-            Event::Down(point) if app.visible => {
+            Event::Down(point) if app.active && !app.suspended => {
                 if app.game.begin(point) {
                     platform.capture();
                 }
             }
-            Event::Move(point) if app.visible && app.game.phase == Phase::Aiming => {
+            Event::Move(point) if app.active && app.game.phase == Phase::Aiming => {
                 app.game.aim(point)
             }
-            Event::Up(point) if app.visible && app.game.phase == Phase::Aiming => {
+            Event::Up(point) if app.active && app.game.phase == Phase::Aiming => {
                 app.game.aim(point);
                 app.game.release();
                 platform.release_capture();
@@ -141,15 +221,13 @@ pub fn run() -> windows::core::Result<()> {
                 app.game.reset();
                 platform.release_capture();
             }
-            Event::Tick if app.visible && app.game.phase == Phase::Flying => {
+            Event::Tick if app.active && !app.suspended && app.game.phase == Phase::Flying => {
                 let now = Instant::now();
                 app.game.update(now.duration_since(last_tick).as_secs_f32());
                 last_tick = now;
                 platform.animate(app.game.phase == Phase::Flying)?;
             }
-            Event::Icons(icons) => {
-                app.pending_icons = Some(icons);
-            }
+            Event::Icons(icons) => app.pending_icons = Some(icons),
             _ => continue,
         }
         if app.starting && platform.desktop_is_foreground() {
@@ -160,10 +238,14 @@ pub fn run() -> windows::core::Result<()> {
                 app.resume(w, h);
                 platform.refresh_icons();
                 platform.status("Playing");
+                restack = true;
             }
         }
-        if app.visible {
+        if app.active && !app.suspended {
             app.render(&mut platform)?;
+            if restack {
+                platform.sync_layers();
+            }
         }
     }
     Ok(())
@@ -180,15 +262,33 @@ mod tests {
         game.begin(start);
         game.aim(Point::new(start.x + 100.0, start.y + 100.0));
         let mut scene = game.scenery();
+        let (at, size) = game.sprite_bounds();
+        scene.insert(
+            0,
+            crate::shared::Primitive::Image {
+                at,
+                size,
+                image: Arc::new(
+                    crate::platform::windows::decode_image(include_bytes!(
+                        "../assets/icon_hoop/hoop.png"
+                    ))
+                    .unwrap(),
+                ),
+            },
+        );
         let mut dots = Vec::new();
         game.trajectory(&mut dots);
-        scene.extend(dots.into_iter().map(crate::shared::Primitive::Circle));
-        scene.push(crate::shared::Primitive::Circle(Dot {
-            center: start,
-            radius: RADIUS,
-            color: 0xffe98a3b,
-        }));
-        crate::platform::windows::export_scene_preview(&scene);
+        scene.push(crate::shared::Primitive::Image {
+            at: Point::new(start.x - RADIUS, start.y - RADIUS),
+            size: Point::new(2.0 * RADIUS, 2.0 * RADIUS),
+            image: Arc::new(
+                crate::platform::windows::decode_image(include_bytes!(
+                    "../assets/icon_hoop/basketball.png"
+                ))
+                .unwrap(),
+            ),
+        });
+        crate::platform::windows::export_scene_preview(&scene, &dots);
     }
 
     #[test]
@@ -203,7 +303,7 @@ mod tests {
         app.game.score = 12;
         app.hide();
         assert!(!app.starting);
-        assert!(!app.visible);
+        assert!(!app.active);
         assert_eq!(app.game.phase, Phase::Ready);
         app.resume(800.0, 600.0);
         assert_eq!(app.game.phase, Phase::Ready);

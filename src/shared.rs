@@ -1,3 +1,4 @@
+pub mod settings;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -13,6 +14,7 @@ impl Point {
     }
 }
 
+#[derive(Clone)]
 pub struct Icon {
     pub width: usize,
     pub height: usize,
@@ -28,13 +30,11 @@ pub struct Dot {
 
 #[derive(Clone)]
 pub enum Primitive {
-    Line {
-        from: Point,
-        to: Point,
-        width: f32,
-        color: u32,
+    Image {
+        at: Point,
+        size: Point,
+        image: std::sync::Arc<Icon>,
     },
-    Circle(Dot),
     Text {
         at: Point,
         text: String,

@@ -84,30 +84,6 @@ impl Surface {
         }
     }
 
-    fn line(&mut self, from: Point, to: Point, thickness: f32, color: u32) {
-        let radius = thickness * 0.5;
-        let (width, height) = (self.width, self.height);
-        let dx = to.x - from.x;
-        let dy = to.y - from.y;
-        let length_squared = (dx * dx + dy * dy).max(0.0001);
-        let pixels = self.pixels();
-        for y in ((from.y.min(to.y) - radius - 1.0).floor() as i32).max(0)
-            ..=((from.y.max(to.y) + radius + 1.0).ceil() as i32).min(height - 1)
-        {
-            for x in ((from.x.min(to.x) - radius - 1.0).floor() as i32).max(0)
-                ..=((from.x.max(to.x) + radius + 1.0).ceil() as i32).min(width - 1)
-            {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                let t =
-                    (((px - from.x) * dx + (py - from.y) * dy) / length_squared).clamp(0.0, 1.0);
-                let coverage = (radius + 0.5 - (px - from.x - t * dx).hypot(py - from.y - t * dy))
-                    .clamp(0.0, 1.0);
-                blend(&mut pixels[(y * width + x) as usize], color, coverage);
-            }
-        }
-    }
-
     pub fn read_native_icon(handle: HICON) -> Result<Icon> {
         let mut surface = Self::new(64, 64)?;
         surface.clear();
@@ -138,6 +114,40 @@ impl Surface {
             height: 64,
             pixels,
         })
+    }
+
+    pub fn tray_icon() -> Result<HICON> {
+        let mut image = Self::new(32, 32)?;
+        image.actor(None);
+        unsafe {
+            let mask_bits = [0u8; 128];
+            let mask = Bitmap {
+                handle: CreateBitmap(32, 32, 1, 1, Some(mask_bits.as_ptr().cast())),
+            };
+            CreateIconIndirect(&ICONINFO {
+                fIcon: true.into(),
+                hbmMask: mask.handle,
+                hbmColor: image._bitmap.handle,
+                ..Default::default()
+            })
+        }
+    }
+    fn image(&mut self, image: &Icon, at: Point, size: Point) {
+        let (width, height) = (self.width, self.height);
+        let pixels = self.pixels();
+        for y in (at.y.floor() as i32).max(0)..((at.y + size.y).ceil() as i32).min(height) {
+            for x in (at.x.floor() as i32).max(0)..((at.x + size.x).ceil() as i32).min(width) {
+                let u = (((x as f32 + 0.5 - at.x) / size.x) * image.width as f32)
+                    .clamp(0.0, image.width as f32 - 1.0) as usize;
+                let v = (((y as f32 + 0.5 - at.y) / size.y) * image.height as f32)
+                    .clamp(0.0, image.height as f32 - 1.0) as usize;
+                blend(
+                    &mut pixels[(y * width + x) as usize],
+                    image.pixels[v * image.width + u],
+                    1.0,
+                );
+            }
+        }
     }
 
     pub fn actor(&mut self, icon: Option<&Icon>) {
@@ -172,17 +182,8 @@ impl Surface {
         let map = |p: Point| Point::new(p.x * scale - offset.x, p.y * scale - offset.y);
         for primitive in primitives {
             match primitive {
-                Primitive::Circle(dot) => {
-                    let p = map(dot.center);
-                    self.circle(p.x, p.y, dot.radius * scale, dot.color);
-                }
-                Primitive::Line {
-                    from,
-                    to,
-                    width,
-                    color,
-                } => {
-                    self.line(map(*from), map(*to), *width * scale, *color);
+                Primitive::Image { at, size, image } => {
+                    self.image(image, map(*at), Point::new(size.x * scale, size.y * scale))
                 }
                 Primitive::Text { at, text, size } => {
                     let at = map(*at);
@@ -240,6 +241,9 @@ impl Surface {
 
     pub fn dots(&mut self, dots: &[Dot], scale: f32, left: i32, top: i32) {
         self.clear();
+        self.overlay_dots(dots, scale, left, top);
+    }
+    pub fn overlay_dots(&mut self, dots: &[Dot], scale: f32, left: i32, top: i32) {
         for dot in dots {
             self.circle(
                 dot.center.x * scale - left as f32,

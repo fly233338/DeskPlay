@@ -1,17 +1,23 @@
-# IconHoop — minimal playable loop
+# IconHoop
+
+See [desktop controls](../desktop_controls.md) for the tray, settings and current validation results.
 
 ## Gameplay
 
-- Play shows the desktop and enters the game. Drag backward from the current icon to throw;
+- Play or the configurable Ctrl+Alt+Z shortcut shows the desktop and enters the game. Drag backward from the current icon to throw;
   right-click cancels aiming, Esc hides, and R clears the score and starts a new ball.
-- A fixed hoop sits on the left at 42% of work-area height. The board and two rim endpoints
-  collide with the ball; the net is visual only. Desktop items never participate in collisions.
+- A fixed hoop sits on the left at 42% of work-area height. A transparent realistic sprite replaces
+  the geometry drawing; hidden board/rim colliders are aligned to the sprite anchors. Rim-center
+  spacing is 96 DIP and the ball diameter stays 48 DIP. The net is visual only. Desktop items
+  never participate in collisions.
 - Gravity, drag gain and maximum speed retain the prototype values: 800 DIP/s², 5 and
   900 DIP/s. Simulation uses 120 Hz steps and subdivides fast displacements to avoid tunneling.
-- All four work-area boundaries rebound with damping. The ground also reduces horizontal speed.
-  The work area excludes the taskbar and has an additional margin.
-- Each completed shot gets a new origin to the right of the hoop. Horizontal distance is bounded
-  by screen width and maximum throw speed. Origins extend up to 240 DIP above the rim but only
+- Left/right/bottom boundaries rebound with damping; the ground reduces horizontal speed.
+  The top is open: balls can leave and re-enter the view. Painting is clipped to the selected
+  work area so it does not spill onto an adjoining monitor. The taskbar is excluded.
+- Each completed shot gets a new origin to the right of the hoop. The near bound is 180 DIP
+  beyond the right rim; the far bound uses up to 85% of maximum theoretical flat range. Screen
+  width limits this further, reserving 180 DIP of pull space plus the ball radius and edge margin. Origins extend up to 240 DIP above the rim but only
   64 DIP below, with smaller ranges on smaller work areas. Aiming cancellation keeps the origin.
 - A downward crossing through the radius-adjusted opening scores two points once per shot.
   Board/rim bounces can precede a score. Score and a short +2 appear beside the hoop.
@@ -22,11 +28,14 @@
 
 The game owns physics, hoop geometry, origins and score. The application owns activation,
 icon selection and refresh coordination. The Windows platform consumes only shared points,
-images, lines, circles and text, without importing game types.
+images, dots and text, without importing game types.
 
 The transparent, click-through scenery window is updated only for geometry/score/feedback changes.
 The actor reuses its compositor bitmap while moving. Preview simulation uses the same physics
-step as flight and stops at first contact. Idle/hidden states do not keep an animation timer running.
+step as flight. It clips only offscreen samples, allowing the descending arc to reappear, and
+stops on descent 32 DIP above the rim or at earlier contact. Shots that cannot reach that height
+show at most their ascending portion. Idle/hidden states do not keep an animation timer running.
+Alt+Tab does not cancel a flying ball or hide the game; geometry changes retain points.
 
 ## Desktop images
 
@@ -39,14 +48,16 @@ The old shortcut-only filter rejected the eight current desktop view items. A se
 verified visually: IShellItemImageFactory returned identical generic paper images, even though
 calls succeeded. For local items, SHGetFileInfo now supplies the actual Shell icon; HICON lifetime
 and alpha/mask conversion are owned explicitly. Desktop item images are fitted proportionally
-with no orange backing. The built-in fallback is a plain antialiased circle without a highlight dot.
+with no orange backing. The built-in fallback is now the embedded realistic basketball PNG; a setting also allows using it exclusively.
 
 Slow/network/cloud/reparse items remain memory/cache-only. A local .lnk is eligible for extraction
 only if its stored target and optional icon path identify ordinary local files; no Resolve call is
 made. No thumbnails, document-content reads, launches, moves or layout changes are requested.
 Diagnostics contain counts and errors, not filenames, and do not appear in the control panel.
 
-## Validation — 2026-12-05
+## Earlier playable-loop validation — 2026-12-05
+
+The measurements below precede tray/settings and artwork. Current results are in the desktop-controls record.
 
 - Windows 10 build 19045, 150% DPI; work area after margins: 2512 × 1392 pixels.
 - Core tests cover direct/bank/rim scoring, upward rejection, duplicate-score rejection, four-wall
@@ -74,5 +85,5 @@ Offline previews are under target/ and are not shipped or committed.
 
 1. Test the playable loop on the real desktop, then tune bounce damping, spawn range and pacing
    from observed gameplay; verify hiding, taskbar access and remaining composition behavior.
-2. Add tray access and one compact settings page, with configurable shortcut and local persistence.
+2. Refine the implemented tray/settings and desktop layer behavior based on interactive feedback.
 3. Add restrained streak/high-score/net feedback. Audio, localization and other games stay later.

@@ -1,17 +1,24 @@
 mod desktop;
+mod images;
 mod panel;
 mod renderer;
+mod settings_window;
 #[cfg(test)]
 mod tests;
+mod tray;
 
+use crate::shared::settings::{Settings, Shortcut};
 use crate::shared::{Dot, Icon, Point, Primitive};
 use renderer::Surface;
+use settings_window::SettingsWindow;
 use std::{cell::RefCell, collections::VecDeque, sync::mpsc};
 use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentProcessId},
+        System::{
+            LibraryLoader::GetModuleHandleW, RemoteDesktop::*, Threading::GetCurrentProcessId,
+        },
         UI::{
             Accessibility::*, Controls::DRAWITEMSTRUCT, HiDpi::*, Input::KeyboardAndMouse::*,
             Shell::SetWindowSubclass, WindowsAndMessaging::*,
@@ -39,6 +46,8 @@ pub enum Event {
     StartExpired,
     Icons(Vec<Icon>),
     Quit,
+    Suspend(bool),
+    SaveSettings(Settings),
 }
 enum NativeEvent {
     Command(u16),
@@ -52,12 +61,23 @@ enum NativeEvent {
     Environment,
     StartExpired,
     Icons,
-    Quit,
+    ClosePanel,
+    CloseSettings,
+    OpenPanel,
+    TrayMenu,
+    RecreateTray,
+    Shortcut(Shortcut),
+    CancelShortcut,
+    Suspend(bool),
 }
 
 thread_local! {
     // Callbacks only enqueue data; no application borrow crosses a reentrant Win32 call.
     static EVENTS: RefCell<VecDeque<NativeEvent>> = const { RefCell::new(VecDeque::new()) };
+    static SETTINGS: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
+    static CAPTURING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TASKBAR_MESSAGE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static LAYER_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CONTROL: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
 }
 fn enqueue(event: NativeEvent) {
@@ -67,21 +87,32 @@ fn enqueue(event: NativeEvent) {
 // SAFETY: Windows invokes this on the creating thread. No application pointers cross FFI.
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let is_control = CONTROL.with(|c| c.get()) == hwnd;
+    let is_settings = SETTINGS.with(|c| c.get()) == hwnd;
+    if message != 0 && message == TASKBAR_MESSAGE.with(|c| c.get()) {
+        enqueue(NativeEvent::RecreateTray);
+        return LRESULT(0);
+    }
     match message {
+        WM_PAINT if is_settings => {
+            panel::paint_settings(hwnd);
+            return LRESULT(0);
+        }
         WM_PAINT if is_control => {
             panel::paint(hwnd);
             return LRESULT(0);
         }
-        WM_ERASEBKGND if is_control => return LRESULT(1),
-        WM_DRAWITEM if is_control => {
+        WM_ERASEBKGND if is_control || is_settings => return LRESULT(1),
+        WM_DRAWITEM if is_control || is_settings => {
             // SAFETY: Windows supplies a valid DRAWITEMSTRUCT for this synchronous message.
             unsafe {
                 panel::draw_button(&*(lp.0 as *const DRAWITEMSTRUCT));
             }
             return LRESULT(1);
         }
-        WM_CTLCOLORSTATIC if is_control => return panel::style_status(HDC(wp.0 as *mut _)),
-        WM_NCHITTEST if is_control => {
+        WM_CTLCOLORSTATIC if is_control || is_settings => {
+            return panel::style_status(HDC(wp.0 as *mut _));
+        }
+        WM_NCHITTEST if is_control || is_settings => {
             let mut point = POINT {
                 x: lp.0 as u16 as i16 as i32,
                 y: (lp.0 >> 16) as u16 as i16 as i32,
@@ -91,14 +122,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             }
             let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
             return LRESULT(
-                if point.y < (70.0 * scale) as i32 && point.x < (310.0 * scale) as i32 {
+                if point.y < (62.0 * scale) as i32 && point.x < (232.0 * scale) as i32 {
                     HTCAPTION
                 } else {
                     HTCLIENT
                 } as isize,
             );
         }
-        WM_COMMAND => enqueue(NativeEvent::Command((wp.0 & 0xffff) as u16)),
+        tray::MESSAGE => match (lp.0 as u32) & 0xffff {
+            windows::Win32::UI::Shell::NIN_SELECT | 1025 | WM_LBUTTONDBLCLK => {
+                enqueue(NativeEvent::OpenPanel)
+            }
+            WM_CONTEXTMENU => enqueue(NativeEvent::TrayMenu),
+            _ => {}
+        },
+        WM_COMMAND => {
+            let id = (wp.0 & 0xffff) as u16;
+            enqueue(NativeEvent::Command(if is_settings && id == 1 {
+                11
+            } else if is_settings && id == 2 {
+                16
+            } else {
+                id
+            }));
+        }
         WM_HOTKEY => enqueue(NativeEvent::Toggle),
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             let mut point = POINT {
@@ -121,11 +168,40 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             enqueue(NativeEvent::StartExpired);
         }
         WM_TIMER => enqueue(NativeEvent::Tick),
-        FOREGROUND_CHANGED => enqueue(NativeEvent::Foreground),
+        FOREGROUND_CHANGED => {
+            LAYER_QUEUED.with(|flag| flag.set(false));
+            enqueue(NativeEvent::Foreground);
+        }
         ICONS_READY => enqueue(NativeEvent::Icons),
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_POWERBROADCAST => enqueue(NativeEvent::Environment),
-        WM_CLOSE => enqueue(if CONTROL.with(|c| c.get()) == hwnd {
-            NativeEvent::Quit
+        WM_DPICHANGED => {
+            if is_control || is_settings {
+                // SAFETY: WM_DPICHANGED supplies a RECT valid for this callback.
+                unsafe {
+                    let rect = &*(lp.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            enqueue(NativeEvent::Environment);
+        }
+        WM_DISPLAYCHANGE => enqueue(NativeEvent::Environment),
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_APMSUSPEND => enqueue(NativeEvent::Suspend(true)),
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
+            enqueue(NativeEvent::Suspend(false))
+        }
+        WM_WTSSESSION_CHANGE if wp.0 == 7 => enqueue(NativeEvent::Suspend(true)),
+        WM_WTSSESSION_CHANGE if wp.0 == 8 => enqueue(NativeEvent::Suspend(false)),
+        WM_CLOSE => enqueue(if is_control {
+            NativeEvent::ClosePanel
+        } else if is_settings {
+            NativeEvent::CloseSettings
         } else {
             NativeEvent::Hide
         }),
@@ -143,10 +219,38 @@ unsafe extern "system" fn foreground_event(
     _: u32,
     _: u32,
 ) {
-    // Out-of-context WinEvents are delivered on our UI thread.
-    CONTROL.with(|c| unsafe {
-        let _ = PostMessageW(Some(c.get()), FOREGROUND_CHANGED, WPARAM(0), LPARAM(0));
-    });
+    queue_layers();
+}
+
+fn queue_layers() {
+    if !LAYER_QUEUED.with(|flag| flag.replace(true)) {
+        CONTROL.with(|c| unsafe {
+            let _ = PostMessageW(Some(c.get()), FOREGROUND_CHANGED, WPARAM(0), LPARAM(0));
+        });
+    }
+}
+unsafe extern "system" fn window_event(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    let mut process = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut process));
+    }
+    if process == unsafe { GetCurrentProcessId() } {
+        return;
+    }
+    if object == OBJID_WINDOW.0
+        && !hwnd.is_invalid()
+        && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd
+    {
+        queue_layers();
+    }
 }
 
 struct Window(HWND);
@@ -166,11 +270,28 @@ impl Drop for Hook {
         }
     }
 }
-struct Hotkey(HWND);
+struct Hotkey {
+    hwnd: HWND,
+    id: i32,
+    shortcut: Shortcut,
+}
+impl Hotkey {
+    fn register(hwnd: HWND, id: i32, shortcut: Shortcut) -> Result<Self> {
+        unsafe {
+            RegisterHotKey(
+                Some(hwnd),
+                id,
+                HOT_KEY_MODIFIERS(shortcut.modifiers) | MOD_NOREPEAT,
+                shortcut.key,
+            )?;
+        }
+        Ok(Self { hwnd, id, shortcut })
+    }
+}
 impl Drop for Hotkey {
     fn drop(&mut self) {
         unsafe {
-            let _ = UnregisterHotKey(Some(self.0), HOTKEY);
+            let _ = UnregisterHotKey(Some(self.hwnd), self.id);
         }
     }
 }
@@ -206,6 +327,10 @@ impl Area {
 pub struct Platform {
     // Registrations and receiver drop before the windows they refer to.
     _hook: Hook,
+    _window_hook: Hook,
+    tray: Option<tray::Tray>,
+    settings_window: Option<SettingsWindow>,
+    configuration: Settings,
     _hotkey: Option<Hotkey>,
     icons: mpsc::Receiver<Vec<Icon>>,
     icon_requests: mpsc::Sender<()>,
@@ -222,11 +347,15 @@ pub struct Platform {
     scenery_surface: Option<Surface>,
     timer: bool,
     actor_uploaded: bool,
+    actor_clip: Option<RECT>,
 }
 
 impl Drop for Platform {
     fn drop(&mut self) {
         self.hide();
+        unsafe {
+            let _ = WTSUnRegisterSessionNotification(self.control.0);
+        }
     }
 }
 
@@ -255,6 +384,33 @@ fn create_window(
     }
 }
 
+fn set_text(hwnd: HWND, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+    }
+}
+fn make_button(parent: HWND, id: usize, label: PCWSTR, bounds: RECT) -> Result<HWND> {
+    unsafe {
+        let button = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("BUTTON"),
+            label,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
+            bounds.left,
+            bounds.top,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
+            Some(parent),
+            Some(HMENU(id as *mut _)),
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )?;
+        SetWindowSubclass(button, Some(panel::button_proc), 1, 0).ok()?;
+        Ok(button)
+    }
+}
+
 pub fn show_error(message: &str) {
     let text: Vec<_> = message.encode_utf16().chain(Some(0)).collect();
     unsafe {
@@ -268,11 +424,15 @@ pub fn show_error(message: &str) {
 }
 
 impl Platform {
-    pub fn new() -> Result<Self> {
-        Self::create(true)
+    pub fn new(configuration: Settings) -> Result<Self> {
+        Self::create_configured(true, configuration)
+    }
+    #[cfg(test)]
+    fn create(show_panel: bool) -> Result<Self> {
+        Self::create_configured(show_panel, Settings::default())
     }
 
-    fn create(show_panel: bool) -> Result<Self> {
+    fn create_configured(show_panel: bool, configuration: Settings) -> Result<Self> {
         // SAFETY: native state stays on this thread. The worker owns its COM apartment.
         unsafe {
             // No editable text exists in this prototype. Opt this process out of IME loading;
@@ -308,35 +468,25 @@ impl Platform {
             )?;
             CONTROL.with(|c| c.set(control.0));
             panel::round_window(control.0, s)?;
+            panel::set_shortcut(&configuration.shortcut.label());
             for (id, title, bounds) in [
-                (1usize, w!("Play"), panel::rect(s, 28.0, 164.0, 212.0, 44.0)),
-                (2, w!("Hide"), panel::rect(s, 252.0, 164.0, 100.0, 44.0)),
-                (3, w!("Exit"), panel::rect(s, 322.0, 24.0, 30.0, 30.0)),
+                (1usize, w!("Play"), panel::rect(s, 20., 152., 190., 38.)),
+                (2, w!("Hide"), panel::rect(s, 220., 152., 80., 38.)),
+                (3, w!("Close"), panel::rect(s, 274., 20., 26., 26.)),
+                (6, w!("Settings"), panel::rect(s, 240., 20., 26., 26.)),
+                (4, w!("Previous game"), panel::rect(s, 24., 86., 28., 28.)),
+                (5, w!("Next game"), panel::rect(s, 268., 86., 28., 28.)),
             ] {
-                let button = CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("BUTTON"),
-                    title,
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_OWNERDRAW as u32),
-                    bounds.left,
-                    bounds.top,
-                    bounds.right - bounds.left,
-                    bounds.bottom - bounds.top,
-                    Some(control.0),
-                    Some(HMENU(id as *mut _)),
-                    Some(instance.into()),
-                    None,
-                )?;
-                SetWindowSubclass(button, Some(panel::button_proc), 1, 0).ok()?;
+                make_button(control.0, id, title, bounds)?;
             }
             let status = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("STATIC"),
                 w!("Ready"),
                 WS_CHILD | WS_VISIBLE,
-                (28.0 * s) as i32,
-                (227.0 * s) as i32,
-                (210.0 * s) as i32,
+                (20.0 * s) as i32,
+                (204.0 * s) as i32,
+                (138.0 * s) as i32,
                 (20.0 * s) as i32,
                 Some(control.0),
                 None,
@@ -375,26 +525,30 @@ impl Platform {
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
                 small,
             )?;
-            let hotkey = if !show_panel {
-                None
-            } else if RegisterHotKey(
-                Some(control.0),
-                HOTKEY,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                b'H' as u32,
-            )
-            .is_ok()
-            {
-                Some(Hotkey(control.0))
+            let hotkey = if show_panel {
+                Hotkey::register(control.0, HOTKEY, configuration.shortcut).ok()
             } else {
-                MessageBoxW(
-                    Some(control.0),
-                    w!("Ctrl+Alt+H is in use. You can still use Play and Hide."),
-                    w!("Shortcut in use"),
-                    MB_OK | MB_ICONWARNING,
-                );
                 None
             };
+            if show_panel && hotkey.is_none() {
+                set_text(status, "Shortcut in use");
+            }
+            TASKBAR_MESSAGE.with(|slot| slot.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+            let tray = if show_panel {
+                tray::Tray::new(control.0).ok()
+            } else {
+                None
+            };
+            let _ = WTSRegisterSessionNotification(control.0, NOTIFY_FOR_THIS_SESSION);
+            let window_hook = Hook(SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_REORDER,
+                None,
+                Some(window_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            ));
             let hook = Hook(SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
@@ -439,6 +593,10 @@ impl Platform {
             let _ = icon_requests.send(());
             let platform = Self {
                 _hook: hook,
+                _window_hook: window_hook,
+                tray,
+                settings_window: None,
+                configuration,
                 _hotkey: hotkey,
                 icons: rx,
                 icon_requests,
@@ -455,6 +613,7 @@ impl Platform {
                 scenery_surface: None,
                 timer: false,
                 actor_uploaded: false,
+                actor_clip: None,
             };
             if show_panel {
                 let _ = ShowWindow(platform.control.0, SW_SHOW);
@@ -532,9 +691,14 @@ impl Platform {
             )
         };
         self.area = Area::read(monitor)?;
+        self.reflow_panels()?;
         let size = (48.0 * self.area.scale).round() as i32;
         self.actor_surface = Surface::new(size, size)?;
         self.actor_uploaded = false;
+        self.actor_clip = None;
+        unsafe {
+            SetWindowRgn(self.actor.0, None, false);
+        }
         Ok(true)
     }
 
@@ -619,27 +783,49 @@ impl Platform {
         let scale = self.area.scale;
         let x = self.area.rect.left + ((position.x - radius) * scale).round() as i32;
         let y = self.area.rect.top + ((position.y - radius) * scale).round() as i32;
-        // Keep the sprite's hit region during flight; repeated clicks must not launch real items.
-        if self.actor_uploaded {
-            // Only move the existing compositor bitmap during flight, without uploading it again.
+        let size = (48.0 * scale).round() as i32;
+        let clip = RECT {
+            left: (self.area.rect.left - x).max(0),
+            top: (self.area.rect.top - y).max(0),
+            right: (self.area.rect.right - x).min(size),
+            bottom: (self.area.rect.bottom - y).min(size),
+        };
+        if clip.left >= clip.right || clip.top >= clip.bottom {
             unsafe {
-                SetWindowPos(
-                    self.actor.0,
-                    None,
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                )?;
+                if IsWindowVisible(self.actor.0).as_bool() {
+                    let _ = ShowWindow(self.actor.0, SW_HIDE);
+                }
             }
         } else {
-            self.actor_surface.present(self.actor.0, x, y)?;
-            self.actor_uploaded = true;
-        }
-        unsafe {
-            if !IsWindowVisible(self.actor.0).as_bool() {
-                let _ = ShowWindow(self.actor.0, SW_SHOWNOACTIVATE);
+            if self.actor_uploaded {
+                unsafe {
+                    SetWindowPos(
+                        self.actor.0,
+                        None,
+                        x,
+                        y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )?;
+                }
+            } else {
+                self.actor_surface.present(self.actor.0, x, y)?;
+                self.actor_uploaded = true;
+            }
+            if self.actor_clip != Some(clip) {
+                unsafe {
+                    let region = CreateRectRgn(clip.left, clip.top, clip.right, clip.bottom);
+                    if SetWindowRgn(self.actor.0, Some(region), false) == 0 {
+                        let _ = DeleteObject(region.into());
+                    }
+                }
+                self.actor_clip = Some(clip);
+            }
+            unsafe {
+                if !IsWindowVisible(self.actor.0).as_bool() {
+                    let _ = ShowWindow(self.actor.0, SW_SHOWNOACTIVATE);
+                }
             }
         }
         if dots.is_empty() {
@@ -704,6 +890,22 @@ impl Platform {
                     0 => return Ok(Event::Quit),
                     _ => {}
                 }
+                if let Some(form) = &self.settings_window
+                    && (message.hwnd == form.window.0
+                        || IsChild(form.window.0, message.hwnd).as_bool())
+                {
+                    if message.message == WM_KEYDOWN && message.wParam.0 == VK_ESCAPE.0 as usize {
+                        enqueue(if CAPTURING.with(|flag| flag.get()) {
+                            NativeEvent::CancelShortcut
+                        } else {
+                            NativeEvent::CloseSettings
+                        });
+                        continue;
+                    }
+                    if IsDialogMessageW(form.window.0, &message).as_bool() {
+                        continue;
+                    }
+                }
                 if (message.hwnd == self.control.0
                     || IsChild(self.control.0, message.hwnd).as_bool())
                     && IsDialogMessageW(self.control.0, &message).as_bool()
@@ -721,9 +923,103 @@ impl Platform {
             return Some(match event {
                 NativeEvent::Command(1) => Event::Play,
                 NativeEvent::Command(2) | NativeEvent::Hide => Event::Hide,
-                NativeEvent::Command(3) | NativeEvent::Quit => Event::Quit,
+                NativeEvent::Command(104) => Event::Quit,
+                NativeEvent::ClosePanel | NativeEvent::Command(3) => {
+                    if self.tray.is_none() {
+                        return Some(Event::Quit);
+                    }
+                    unsafe {
+                        let _ = ShowWindow(self.control.0, SW_HIDE);
+                    }
+                    if let Some(tray) = &mut self.tray {
+                        tray.notify_closed();
+                    }
+                    continue;
+                }
+                NativeEvent::OpenPanel | NativeEvent::Command(100) => {
+                    self.open_panel();
+                    continue;
+                }
+                NativeEvent::Command(6 | 103) => {
+                    self.open_settings();
+                    continue;
+                }
+                NativeEvent::Command(4 | 5) => continue, // One implemented game: cycling returns IconHoop.
+                NativeEvent::CloseSettings | NativeEvent::Command(16) => {
+                    self.settings_window = None;
+                    continue;
+                }
+                NativeEvent::Command(11) => {
+                    if let Some(form) = &self.settings_window {
+                        form.cancel_capture();
+                        return Some(Event::SaveSettings(form.draft));
+                    }
+                    continue;
+                }
+                NativeEvent::Command(12) => {
+                    if let Some(form) = &mut self.settings_window {
+                        form.draft = Settings::default();
+                        form.cancel_capture();
+                    }
+                    continue;
+                }
+                NativeEvent::Command(13) => {
+                    if let Some(form) = &self.settings_window {
+                        form.capture();
+                    }
+                    continue;
+                }
+                NativeEvent::Command(command @ (14 | 15)) => {
+                    if let Some(form) = &mut self.settings_window {
+                        if command == 14 {
+                            form.draft.basketball = !form.draft.basketball;
+                        } else {
+                            form.draft.trajectory = !form.draft.trajectory;
+                        }
+                        form.cancel_capture();
+                    }
+                    continue;
+                }
+                NativeEvent::Shortcut(shortcut) => {
+                    if let Some(form) = &mut self.settings_window {
+                        form.draft.shortcut = shortcut;
+                        form.cancel_capture();
+                    }
+                    continue;
+                }
+                NativeEvent::CancelShortcut => {
+                    if let Some(form) = &self.settings_window {
+                        form.cancel_capture();
+                    }
+                    continue;
+                }
+                NativeEvent::TrayMenu => {
+                    let active = unsafe { IsWindowVisible(self.scenery.0).as_bool() };
+                    if let Some(tray) = &self.tray {
+                        let command = tray.menu(active);
+                        if command != 0 {
+                            enqueue(NativeEvent::Command(command));
+                        }
+                    }
+                    continue;
+                }
+                NativeEvent::RecreateTray => {
+                    if let Some(tray) = &self.tray {
+                        let _ = tray.add();
+                    }
+                    continue;
+                }
+                NativeEvent::Command(102) => Event::Restart,
+                NativeEvent::Command(101) => Event::Toggle,
+                NativeEvent::Toggle => {
+                    if CAPTURING.with(|flag| flag.get()) {
+                        enqueue(NativeEvent::Shortcut(self.configuration.shortcut));
+                        continue;
+                    }
+                    Event::Toggle
+                }
                 NativeEvent::Command(_) => continue,
-                NativeEvent::Toggle => Event::Toggle,
+                NativeEvent::Suspend(value) => Event::Suspend(value),
                 NativeEvent::Restart => Event::Restart,
                 NativeEvent::Cancel => Event::Cancel,
                 NativeEvent::Tick => Event::Tick,
@@ -765,16 +1061,9 @@ impl Platform {
         let mut max = Point::new(0.0, 0.0);
         for primitive in primitives {
             let (a, b) = match primitive {
-                Primitive::Line {
-                    from, to, width, ..
-                } => (
-                    Point::new(from.x.min(to.x) - width, from.y.min(to.y) - width),
-                    Point::new(from.x.max(to.x) + width, from.y.max(to.y) + width),
-                ),
-                Primitive::Circle(dot) => (
-                    Point::new(dot.center.x - dot.radius, dot.center.y - dot.radius),
-                    Point::new(dot.center.x + dot.radius, dot.center.y + dot.radius),
-                ),
+                Primitive::Image { at, size, .. } => {
+                    (*at, Point::new(at.x + size.x, at.y + size.y))
+                }
                 Primitive::Text { at, text, size } => (
                     *at,
                     Point::new(at.x + text.len() as f32 * size, at.y + size * 1.5),
@@ -822,8 +1111,199 @@ impl Platform {
 }
 
 #[cfg(test)]
-pub fn export_scene_preview(primitives: &[Primitive]) {
+pub fn export_scene_preview(primitives: &[Primitive], dots: &[Dot]) {
     let mut surface = Surface::new(1280, 720).unwrap();
     surface.scene(primitives, 1.0, Point::default());
+    surface.overlay_dots(dots, 1.0, 0, 0);
     surface.save_bmp("target/game-preview.bmp").unwrap();
+}
+
+pub fn decode_image(bytes: &[u8]) -> Result<Icon> {
+    images::decode(bytes)
+}
+
+impl Platform {
+    fn open_panel(&self) {
+        unsafe {
+            let _ = ShowWindow(self.control.0, SW_RESTORE);
+            let _ = SetForegroundWindow(self.control.0);
+        }
+    }
+    fn open_settings(&mut self) {
+        if let Some(form) = &self.settings_window {
+            unsafe {
+                let _ = SetForegroundWindow(form.window.0);
+            }
+            return;
+        }
+        match SettingsWindow::new(self.control.0, self.configuration) {
+            Ok(form) => self.settings_window = Some(form),
+            Err(_) => self.status("Settings unavailable"),
+        }
+    }
+    pub fn save_settings(
+        &mut self,
+        candidate: Settings,
+        persist: impl FnOnce() -> std::io::Result<()>,
+    ) -> bool {
+        let changed = self
+            ._hotkey
+            .as_ref()
+            .is_none_or(|key| key.shortcut != candidate.shortcut);
+        let mut replacement = None;
+        if changed {
+            let id = if self._hotkey.as_ref().is_some_and(|key| key.id == 1) {
+                2
+            } else {
+                1
+            };
+            match Hotkey::register(self.control.0, id, candidate.shortcut) {
+                Ok(key) => replacement = Some(key),
+                Err(_) => {
+                    if let Some(form) = &self.settings_window {
+                        form.error("Shortcut in use");
+                    }
+                    return false;
+                }
+            }
+        }
+        if persist().is_err() {
+            if let Some(form) = &self.settings_window {
+                form.error("Could not save settings");
+            }
+            return false; // A temporary hotkey is automatically unregistered; the old one stays live.
+        }
+        if changed {
+            self._hotkey = replacement;
+        }
+        self.configuration = candidate;
+        panel::set_shortcut(&candidate.shortcut.label());
+        unsafe {
+            let _ = InvalidateRect(Some(self.control.0), None, false);
+        }
+        self.settings_window = None;
+        true
+    }
+    pub fn sync_layers(&self) {
+        struct Order {
+            overlays: [HWND; 3],
+            anchor: Option<HWND>,
+        }
+        unsafe extern "system" fn visit(hwnd: HWND, parameter: LPARAM) -> windows::core::BOOL {
+            // SAFETY: EnumWindows calls synchronously; parameter points to its live stack context.
+            unsafe {
+                let order = &mut *(parameter.0 as *mut Order);
+                if order.overlays.contains(&hwnd)
+                    || !IsWindowVisible(hwnd).as_bool()
+                    || IsIconic(hwnd).as_bool()
+                    || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+                {
+                    return true.into();
+                }
+                let mut name = [0u16; 128];
+                let len = GetClassNameW(hwnd, &mut name);
+                let class = String::from_utf16_lossy(&name[..len as usize]);
+                // Never choose a hidden/cloaked application's Z-order slot beneath the desktop.
+                if matches!(class.as_str(), "Progman" | "WorkerW") {
+                    return false.into();
+                }
+                if !matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                    order.anchor = Some(hwnd);
+                }
+                true.into()
+            }
+        }
+        unsafe {
+            let mut order = Order {
+                overlays: [self.actor.0, self.preview.0, self.scenery.0],
+                anchor: None,
+            };
+            let _ = EnumWindows(Some(visit), LPARAM((&mut order as *mut Order) as isize));
+            // Each insertion follows the lowest ordinary window. Last inserted is the top sprite.
+            for hwnd in [self.scenery.0, self.preview.0, self.actor.0] {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(order.anchor.unwrap_or(HWND_TOP)),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    pub fn refresh_geometry(&mut self) -> Result<()> {
+        let monitor = unsafe {
+            MonitorFromPoint(
+                POINT {
+                    x: self.area.rect.left,
+                    y: self.area.rect.top,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            )
+        };
+        self.area = Area::read(monitor)?;
+        self.reflow_panels()?;
+        let size = (48.0 * self.area.scale).round() as i32;
+        self.actor_surface = Surface::new(size, size)?;
+        self.actor_uploaded = false;
+        self.actor_clip = None;
+        unsafe {
+            SetWindowRgn(self.actor.0, None, false);
+        }
+        Ok(())
+    }
+}
+
+impl Platform {
+    fn reflow_panels(&mut self) -> Result<()> {
+        unsafe {
+            let scale = GetDpiForWindow(self.control.0) as f32 / 96.0;
+            panel::round_window(self.control.0, scale)?;
+            for (id, x, y, w, h) in [
+                (1, 20., 152., 190., 38.),
+                (2, 220., 152., 80., 38.),
+                (3, 274., 20., 26., 26.),
+                (6, 240., 20., 26., 26.),
+                (4, 24., 86., 28., 28.),
+                (5, 268., 86., 28., 28.),
+            ] {
+                if let Ok(child) = GetDlgItem(Some(self.control.0), id) {
+                    let rect = panel::rect(scale, x, y, w, h);
+                    SetWindowPos(
+                        child,
+                        None,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )?;
+                }
+            }
+            let rect = panel::rect(scale, 20., 204., 138., 20.);
+            SetWindowPos(
+                self.status,
+                None,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )?;
+            let font = panel::Font::status(scale)?;
+            SendMessageW(
+                self.status,
+                WM_SETFONT,
+                Some(WPARAM(font.0.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            self._status_font = font;
+            if let Some(form) = &mut self.settings_window {
+                form.reflow()?;
+            }
+        }
+        Ok(())
+    }
 }

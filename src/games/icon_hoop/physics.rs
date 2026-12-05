@@ -4,7 +4,7 @@ pub const RADIUS: f32 = 24.0;
 pub const GRAVITY: f32 = 800.0;
 pub const MAX_SPEED: f32 = 900.0;
 pub const STEP: f32 = 1.0 / 120.0;
-const RIM_RADIUS: f32 = 5.0;
+const RIM_RADIUS: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hoop {
@@ -15,7 +15,7 @@ impl Hoop {
     pub fn new(width: f32, height: f32) -> Self {
         Self {
             center: Point::new((width * 0.18).max(84.0).min(width * 0.4), height * 0.42),
-            half_width: 56.0,
+            half_width: 48.0,
         }
     }
     pub fn left(self) -> Point {
@@ -26,8 +26,8 @@ impl Hoop {
     }
     pub fn board(self) -> (Point, Point) {
         (
-            Point::new(self.left().x - 16.0, self.center.y - 100.0),
-            Point::new(self.left().x - 8.0, self.center.y + 12.0),
+            Point::new(self.left().x - 10.0, self.center.y - 91.0),
+            Point::new(self.left().x - 2.5, self.center.y + 20.0),
         )
     }
 }
@@ -126,12 +126,15 @@ pub fn advance(body: &mut Body, hoop: Hoop, width: f32, height: f32, dt: f32) ->
         for (outside, normal) in [
             (body.position.x < RADIUS, Point::new(1.0, 0.0)),
             (body.position.x > width - RADIUS, Point::new(-1.0, 0.0)),
-            (body.position.y < RADIUS, Point::new(0.0, 1.0)),
             (body.position.y > height - RADIUS, Point::new(0.0, -1.0)),
         ] {
             if outside {
-                body.position.x = body.position.x.clamp(RADIUS, width - RADIUS);
-                body.position.y = body.position.y.clamp(RADIUS, height - RADIUS);
+                if normal.x != 0.0 {
+                    body.position.x = body.position.x.clamp(RADIUS, width - RADIUS);
+                }
+                if normal.y < 0.0 {
+                    body.position.y = height - RADIUS;
+                }
                 reflect(body, normal, if normal.y < 0.0 { 0.5 } else { 0.65 });
                 if normal.y < 0.0 {
                     body.velocity.x *= 0.78;
@@ -157,7 +160,6 @@ mod tests {
         for (p, v, axis) in [
             (Point::new(25.0, 600.0), Point::new(-900.0, 0.0), 0),
             (Point::new(1175.0, 600.0), Point::new(900.0, 0.0), 0),
-            (Point::new(600.0, 25.0), Point::new(0.0, -900.0), 1),
             (Point::new(600.0, 875.0), Point::new(0.0, 900.0), 1),
         ] {
             let mut body = Body {
@@ -193,7 +195,7 @@ mod tests {
         for mut body in [
             Body {
                 position: Point::new(right.x + RADIUS + 1.0, hoop.center.y - 55.0),
-                velocity: Point::new(-300.0, 100.0),
+                velocity: Point::new(-140.0, 100.0),
             },
             Body {
                 position: Point::new(

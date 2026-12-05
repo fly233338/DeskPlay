@@ -69,9 +69,9 @@ impl Game {
     }
     fn next_ball(&mut self) {
         let far = (self.hoop.center.x
-            + (self.width * 0.55).min(0.65 * MAX_SPEED * MAX_SPEED / GRAVITY))
-        .min(self.width - RADIUS - 32.0);
-        let near = (self.hoop.right().x + 96.0).min(far);
+            + (self.width * 0.75).min(0.85 * MAX_SPEED * MAX_SPEED / GRAVITY))
+        .min(self.width - RADIUS - 180.0 - 16.0);
+        let near = (self.hoop.right().x + 180.0).min(far);
         let top = (self.hoop.center.y - (self.height * 0.28).min(240.0)).max(RADIUS + 32.0);
         let bottom = (self.hoop.center.y + (self.height * 0.08).min(64.0))
             .min(self.height - RADIUS - 32.0)
@@ -105,6 +105,9 @@ impl Game {
             self.reset();
         }
     }
+    pub fn dimensions(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
     pub fn restart(&mut self) {
         self.score = 0;
         self.next_ball();
@@ -119,6 +122,13 @@ impl Game {
         self.phase = Phase::Aiming;
         self.drag_start = point;
         self.aim = point;
+        true
+    }
+    pub fn cancel_aim(&mut self) -> bool {
+        if self.phase != Phase::Aiming {
+            return false;
+        }
+        self.reset();
         true
     }
     pub fn aim(&mut self, point: Point) {
@@ -148,7 +158,9 @@ impl Game {
             return;
         }
         if elapsed > 0.25 {
-            self.reset();
+            // A native popup menu or suspend can stall dispatch. Preserve the shot and
+            // discard the gap instead of jumping physics forward or cancelling the game.
+            self.accumulator = 0.0;
             return;
         }
         self.accumulator += elapsed.max(0.0);
@@ -197,7 +209,10 @@ impl Game {
             if advance(&mut body, self.hoop, self.width, self.height, STEP).collided {
                 break;
             }
-            if i % 6 == 5 {
+            if body.velocity.y >= 0.0 && body.position.y >= self.hoop.center.y - 32.0 {
+                break;
+            }
+            if i % 6 == 5 && body.position.y >= 0.0 {
                 dots.push(Dot {
                     center: body.position,
                     radius: 2.5,
@@ -207,66 +222,30 @@ impl Game {
         }
     }
     pub fn scenery(&self) -> Vec<Primitive> {
-        let (min, max) = self.hoop.board();
-        let left = self.hoop.left();
-        let right = self.hoop.right();
-        let mut scene = vec![
-            Primitive::Line {
-                from: Point::new((min.x + max.x) * 0.5, min.y),
-                to: Point::new((min.x + max.x) * 0.5, max.y),
-                width: 8.0,
-                color: 0xffe8e8ed,
-            },
-            Primitive::Line {
-                from: left,
-                to: right,
-                width: 4.0,
-                color: 0xffe9a66c,
-            },
-            Primitive::Circle(Dot {
-                center: left,
-                radius: 5.0,
-                color: 0xffe9a66c,
-            }),
-            Primitive::Circle(Dot {
-                center: right,
-                radius: 5.0,
-                color: 0xffe9a66c,
-            }),
-            Primitive::Text {
-                at: Point::new(self.hoop.center.x - 30.0, min.y - 48.0),
-                text: self.score.to_string(),
-                size: 26.0,
-            },
-        ];
-        for i in 0..=4 {
-            let t = i as f32 / 4.0;
-            let from = Point::new(left.x + (right.x - left.x) * t, left.y + 5.0);
-            let to = Point::new(self.hoop.center.x - 30.0 + 60.0 * t, left.y + 62.0);
-            scene.push(Primitive::Line {
-                from,
-                to,
-                width: 1.5,
-                color: 0xbbaaaaaa,
-            });
-        }
-        for t in [0.35, 0.7, 1.0] {
-            let half = self.hoop.half_width + (30.0 - self.hoop.half_width) * t;
-            scene.push(Primitive::Line {
-                from: Point::new(self.hoop.center.x - half, left.y + 5.0 + 57.0 * t),
-                to: Point::new(self.hoop.center.x + half, left.y + 5.0 + 57.0 * t),
-                width: 1.5,
-                color: 0xbbaaaaaa,
-            });
-        }
+        let mut scene = vec![Primitive::Text {
+            at: Point::new(self.hoop.center.x - 16.0, self.hoop.center.y - 136.0),
+            text: self.score.to_string(),
+            size: 24.0,
+        }];
         if self.feedback() {
             scene.push(Primitive::Text {
-                at: Point::new(right.x + 12.0, left.y - 36.0),
+                at: Point::new(self.hoop.right().x + 12.0, self.hoop.center.y - 36.0),
                 text: "+2".into(),
                 size: 20.0,
             });
         }
         scene
+    }
+    pub fn sprite_bounds(&self) -> (Point, Point) {
+        // Anchors measured in the 483x512 transparent hoop sprite: rim x=84..406, y=311.
+        let scale = (self.hoop.half_width * 2.0) / 322.0;
+        (
+            Point::new(
+                self.hoop.left().x - 84.0 * scale,
+                self.hoop.center.y - 311.0 * scale,
+            ),
+            Point::new(483.0 * scale, 512.0 * scale),
+        )
     }
 }
 
@@ -299,13 +278,45 @@ mod tests {
         g.trajectory(&mut dots);
         assert!(!dots.is_empty());
         g.release();
-        for dot in dots {
-            for _ in 0..6 {
-                g.update(STEP);
+        let mut sample = 0;
+        for step in 0..720 {
+            if sample == dots.len() {
+                break;
             }
-            assert!(g.position.distance(dot.center) < 0.02);
+            g.update(STEP);
+            if step % 6 == 5 && g.position.y >= 0.0 {
+                assert!(g.position.distance(dots[sample].center) < 0.02);
+                sample += 1;
+            }
         }
+        assert_eq!(sample, dots.len());
     }
+    #[test]
+    fn high_arc_reenters_view_but_preview_stops_above_rim() {
+        let mut g = Game::with_seed(1280., 720., 1);
+        g.origin = Point::new(900., 150.);
+        g.position = g.origin;
+        g.begin(g.origin);
+        g.aim(Point::new(960., 300.));
+        let mut dots = Vec::new();
+        g.trajectory(&mut dots);
+        assert!(
+            dots.windows(2)
+                .any(|pair| pair[0].center.distance(pair[1].center) > 100.)
+        );
+        assert!(dots.iter().all(|dot| dot.center.y >= 0.));
+        assert!(dots.last().unwrap().center.y <= g.hoop.center.y - 32.);
+        g.release();
+        let mut above = false;
+        let mut returned = false;
+        for _ in 0..300 {
+            g.update(STEP);
+            above |= g.position.y < 0.;
+            returned |= above && g.position.y > g.hoop.center.y - 32.;
+        }
+        assert!(above && returned);
+    }
+
     #[test]
     fn one_score_per_ball_and_next_ball_after_feedback() {
         let mut g = Game::with_seed(1200.0, 900.0, 1);
@@ -350,7 +361,7 @@ mod tests {
         }
     }
     #[test]
-    fn missed_shot_and_stalled_animation_reset() {
+    fn missed_shot_resets_but_stalled_animation_preserves_flight() {
         let mut g = Game::with_seed(1200.0, 900.0, 7);
         let shot = g.shot_id;
         g.begin(g.origin);
@@ -364,7 +375,12 @@ mod tests {
         g.begin(g.origin);
         g.aim(Point::new(g.origin.x + 100.0, g.origin.y));
         g.release();
+        let before = g.position;
         g.update(1.0);
-        assert_eq!(g.phase, Phase::Ready);
+        assert_eq!(g.phase, Phase::Flying);
+        assert_eq!(g.position, before);
+        assert!(!g.cancel_aim());
+        g.update(STEP);
+        assert_ne!(g.position, before);
     }
 }

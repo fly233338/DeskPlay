@@ -1,0 +1,107 @@
+use super::renderer::Surface;
+use windows::{
+    Win32::{
+        Foundation::*,
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+    core::{Result, w},
+};
+pub const MESSAGE: u32 = WM_APP + 10;
+pub struct Tray {
+    data: NOTIFYICONDATAW,
+    notified: bool,
+}
+impl Tray {
+    pub fn new(hwnd: HWND) -> Result<Self> {
+        let icon = Surface::tray_icon()?;
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: MESSAGE,
+            hIcon: icon,
+            ..Default::default()
+        };
+        copy("DeskPlay", &mut data.szTip);
+        let tray = Self {
+            data,
+            notified: false,
+        };
+        tray.add()?;
+        Ok(tray)
+    }
+    pub fn add(&self) -> Result<()> {
+        unsafe {
+            Shell_NotifyIconW(NIM_ADD, &self.data).ok()?;
+            let mut data = self.data;
+            data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            Shell_NotifyIconW(NIM_SETVERSION, &data).ok()
+        }
+    }
+    pub fn notify_closed(&mut self) {
+        if self.notified {
+            return;
+        }
+        self.notified = true;
+        let mut data = self.data;
+        data.uFlags = NIF_INFO;
+        copy("DeskPlay", &mut data.szInfoTitle);
+        copy("DeskPlay is in the tray.", &mut data.szInfo);
+        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+    pub fn menu(&self, active: bool) -> u16 {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return 0;
+            };
+            for (id, title) in [
+                (100, w!("Open")),
+                (101, if active { w!("Hide") } else { w!("Play") }),
+                (102, w!("Restart")),
+                (103, w!("Settings")),
+            ] {
+                let flags = if id == 102 && !active {
+                    MF_STRING | MF_GRAYED
+                } else {
+                    MF_STRING
+                };
+                let _ = AppendMenuW(menu, flags, id, title);
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, 104, w!("Exit"));
+            let mut point = POINT::default();
+            let _ = GetCursorPos(&mut point);
+            let _ = SetForegroundWindow(self.data.hWnd);
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.x,
+                point.y,
+                None,
+                self.data.hWnd,
+                None,
+            )
+            .0;
+            let _ = PostMessageW(Some(self.data.hWnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            command as u16
+        }
+    }
+}
+impl Drop for Tray {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
+            let _ = DestroyIcon(self.data.hIcon);
+        }
+    }
+}
+fn copy(text: &str, destination: &mut [u16]) {
+    for (slot, value) in destination.iter_mut().zip(text.encode_utf16()) {
+        *slot = value;
+    }
+}

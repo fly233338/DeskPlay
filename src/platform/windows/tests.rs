@@ -55,19 +55,11 @@ fn native_lifecycle_and_measurements() {
         right: -32000 + pixel_width,
         bottom: -32000 + pixel_height,
     };
-    let scene = [
-        Primitive::Line {
-            from: Point::new(100.0, 100.0),
-            to: Point::new(200.0, 100.0),
-            width: 4.0,
-            color: 0xffe9a66c,
-        },
-        Primitive::Text {
-            at: Point::new(100.0, 50.0),
-            text: "2".into(),
-            size: 26.0,
-        },
-    ];
+    let scene = [Primitive::Text {
+        at: Point::new(100., 50.),
+        text: "2".into(),
+        size: 26.,
+    }];
     platform.set_scene(&scene).unwrap();
     platform.draw(position, 24.0, &[]).unwrap();
     unsafe {
@@ -221,6 +213,88 @@ fn native_lifecycle_and_measurements() {
     } else {
         println!("Shell worker did not finish during the measurement window");
     }
+    // Registration is transactional: a persistence error releases the candidate,
+    // and a conflicting replacement leaves the old registration and configuration intact.
+    let candidate = Settings {
+        shortcut: Shortcut {
+            modifiers: 7,
+            key: 134,
+        },
+        basketball: true,
+        trajectory: false,
+    };
+    assert!(
+        !platform.save_settings(candidate, || Err(std::io::Error::other(
+            "test write failure"
+        )))
+    );
+    assert!(platform._hotkey.is_none());
+    assert!(platform.save_settings(candidate, || Ok(())));
+    let reserved = Hotkey::register(
+        platform.control.0,
+        99,
+        Shortcut {
+            modifiers: 7,
+            key: 135,
+        },
+    )
+    .unwrap();
+    let persisted = std::cell::Cell::new(false);
+    assert!(!platform.save_settings(
+        Settings {
+            shortcut: reserved.shortcut,
+            ..candidate
+        },
+        || {
+            persisted.set(true);
+            Ok(())
+        }
+    ));
+    assert!(!persisted.get());
+    assert_eq!(platform.configuration, candidate);
+    assert_eq!(
+        platform._hotkey.as_ref().unwrap().shortcut,
+        candidate.shortcut
+    );
+    drop(reserved);
+    // Reordering only our tool windows must not activate them.
+    let cover = create_window(
+        w!("DeskPlay test covering window"),
+        WS_OVERLAPPEDWINDOW,
+        WINDOW_EX_STYLE(0),
+        RECT {
+            left: -30000,
+            top: -30000,
+            right: -29900,
+            bottom: -29900,
+        },
+    )
+    .unwrap();
+    unsafe {
+        let _ = ShowWindow(cover.0, SW_SHOWNOACTIVATE);
+    }
+    let foreground = unsafe { GetForegroundWindow() };
+    platform.sync_layers();
+    assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+    for overlay in [platform.actor.0, platform.scenery.0, platform.preview.0] {
+        let mut cursor = overlay;
+        let mut covered = false;
+        while let Ok(previous) = unsafe { GetWindow(cursor, GW_HWNDPREV) } {
+            if previous.is_invalid() {
+                break;
+            }
+            if previous == cover.0 {
+                covered = true;
+                break;
+            }
+            cursor = previous;
+        }
+        assert!(
+            covered,
+            "desktop overlays must remain below an ordinary application window"
+        );
+    }
+    drop(cover);
     let handles = [
         platform.control.0,
         platform.actor.0,
