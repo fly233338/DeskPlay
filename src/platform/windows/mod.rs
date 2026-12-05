@@ -2,6 +2,7 @@ mod desktop;
 mod desktop_state;
 pub use desktop_state::DesktopVisibility;
 mod files;
+pub use files::{data_file, write_file};
 mod instance;
 pub use instance::{Instance, notify_existing};
 mod images;
@@ -1236,9 +1237,21 @@ impl Platform {
             self.icon_loading = true;
         }
     }
+    fn clear_scene(&mut self) {
+        self.layer_positions[2] = None;
+        self.scenery_surface = None;
+        // SAFETY: the scenery HWND is owned by this UI thread; clearing never activates it.
+        unsafe {
+            let _ = ShowWindow(self.scenery.0, SW_HIDE);
+        }
+    }
     pub fn set_scene(&mut self, primitives: &[Primitive]) -> Result<()> {
+        if primitives.is_empty() {
+            self.clear_scene();
+            return Ok(());
+        }
         let mut min = Point::new(f32::MAX, f32::MAX);
-        let mut max = Point::new(0.0, 0.0);
+        let mut max = Point::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
         for primitive in primitives {
             let (a, b) = primitive.bounds();
             min.x = min.x.min(a.x);
@@ -1246,18 +1259,18 @@ impl Platform {
             max.x = max.x.max(b.x);
             max.y = max.y.max(b.y);
         }
-        if primitives.is_empty() {
-            return Ok(());
-        }
         let scale = self.area.scale;
         let left = ((min.x * scale).floor() as i32 - 2).max(0);
         let top = ((min.y * scale).floor() as i32 - 2).max(0);
-        let mut surface = Surface::new(
-            ((max.x * scale).ceil() as i32 + 2).min(self.area.rect.right - self.area.rect.left)
-                - left,
-            ((max.y * scale).ceil() as i32 + 2).min(self.area.rect.bottom - self.area.rect.top)
-                - top,
-        )?;
+        let right =
+            ((max.x * scale).ceil() as i32 + 2).min(self.area.rect.right - self.area.rect.left);
+        let bottom =
+            ((max.y * scale).ceil() as i32 + 2).min(self.area.rect.bottom - self.area.rect.top);
+        if right <= left || bottom <= top {
+            self.clear_scene();
+            return Ok(());
+        }
+        let mut surface = Surface::new(right - left, bottom - top)?;
         surface.scene(primitives, scale, Point::new(left as f32, top as f32));
         surface.present(
             self.scenery.0,

@@ -77,6 +77,29 @@ fn native_lifecycle_and_measurements() {
             0
         );
     }
+    // Empty and completely clipped scenes must also clear restore intent and cached pixels.
+    for scene_to_clear in [
+        vec![],
+        vec![Primitive::Circle {
+            center: Point::new(-100.0, -100.0),
+            radius: 10.0,
+            color: 0xffffffff,
+            width: 0.0,
+        }],
+        vec![Primitive::Circle {
+            center: Point::new(width + 100.0, height + 100.0),
+            radius: 10.0,
+            color: 0xffffffff,
+            width: 0.0,
+        }],
+    ] {
+        platform.set_scene(&scene_to_clear).unwrap();
+        assert!(platform.scenery_surface.is_none());
+        assert!(platform.layer_positions[2].is_none());
+        platform.restore_layers().unwrap();
+        assert!(!unsafe { IsWindowVisible(platform.scenery.0) }.as_bool());
+        platform.set_scene(&scene).unwrap();
+    }
     let idle_cpu = cpu_seconds();
     std::thread::sleep(Duration::from_secs(2));
     println!(

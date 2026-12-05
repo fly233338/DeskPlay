@@ -116,3 +116,9 @@ Before hiding a visible icon view, DeskPlay synchronously saves an atomic recove
 Explorer's TaskbarCreated notification recreates the tray and ends current game interaction, returning to Ready without focus theft or automatic game entry. Recovery is rechecked on the next Play. The same-directory file replacement primitive used by the record is also prepared for settings saves.
 
 First-batch validation: 30 ordinary tests and Clippy passed. A supervised child-process test verified record survival after forced termination, named-mutex exclusion and release, and recovery by a new child. It used an owned offscreen view with parent cleanup, not the real Explorer view. A separate real desktop hide/restore smoke test passed with an isolated record. Actual Explorer restart, Win+D, lock/unlock and unprovided Windows/DPI/monitor environments remain manual acceptance items.
+
+## Stability pass: file saves and empty scenes
+
+Settings now use the same same-directory temporary-write, flush and native replacement path as recovery records. Failed partial writes and replacement blocked by a held file handle leave the old contents intact; native hotkey/save rollback remains unchanged. There are no backup rotations or retry loops.
+
+An empty or fully off-work-area scene clears its bitmap, native visibility and requested layer position. Recovery notifications therefore cannot restore obsolete pixels. Native checks cover empty scenes and scenes wholly beyond either side of the work area, followed by a normal scene redraw. The targeted save-failure tests and native lifecycle checks passed; no game rules or settings schema changed.

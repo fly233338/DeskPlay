@@ -1,9 +1,7 @@
 use crate::shared::settings::Settings;
 use std::{io, path::PathBuf};
 fn path() -> io::Result<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|root| PathBuf::from(root).join("DeskPlay").join("settings.ini"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Settings folder unavailable"))
+    crate::platform::windows::data_file("settings.ini")
 }
 pub fn load() -> Settings {
     path()
@@ -14,6 +12,5 @@ pub fn load() -> Settings {
 }
 pub fn save(settings: Settings) -> io::Result<()> {
     let file = path()?;
-    std::fs::create_dir_all(file.parent().unwrap())?;
-    std::fs::write(file, settings.encode())
+    crate::platform::windows::write_file(&file, settings.encode().as_bytes())
 }
