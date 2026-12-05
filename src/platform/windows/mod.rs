@@ -345,6 +345,7 @@ pub struct Platform {
     _status_font: panel::Font,
     area: Area,
     actor_surface: Surface,
+    objects_surface: Option<Surface>,
     preview_surface: Option<Surface>,
     scenery_surface: Option<Surface>,
     timer: bool,
@@ -611,6 +612,7 @@ impl Platform {
                 _status_font: status_font,
                 area,
                 actor_surface,
+                objects_surface: None,
                 preview_surface: None,
                 scenery_surface: None,
                 timer: false,
@@ -642,18 +644,53 @@ impl Platform {
     }
     /// Reuses one bitmap for all moving objects; transparent pixels remain click-through.
     pub fn draw_objects(&mut self, primitives: &[Primitive]) -> Result<()> {
-        let w = self.area.rect.right - self.area.rect.left;
-        let h = self.area.rect.bottom - self.area.rect.top;
-        if self.actor_surface.size() != (w, h) {
-            self.actor_surface = Surface::new(w, h)?;
+        let scale = self.area.scale;
+        let mut min = Point::new(f32::MAX, f32::MAX);
+        let mut max = Point::default();
+        for p in primitives {
+            let (a, b) = p.bounds();
+            min.x = min.x.min(a.x);
+            min.y = min.y.min(a.y);
+            max.x = max.x.max(b.x);
+            max.y = max.y.max(b.y);
+        }
+        if primitives.is_empty() {
+            unsafe {
+                let _ = ShowWindow(self.actor.0, SW_HIDE);
+            }
+            return Ok(());
+        }
+        // Quantize the crop to avoid reallocating the DIB for every subpixel movement.
+        let left = ((min.x * scale - 2.0) / 32.0).floor().max(0.0) as i32 * 32;
+        let top = ((min.y * scale - 2.0) / 32.0).floor().max(0.0) as i32 * 32;
+        let right = (((max.x * scale + 2.0) / 32.0).ceil() as i32 * 32)
+            .min(self.area.rect.right - self.area.rect.left);
+        let bottom = (((max.y * scale + 2.0) / 32.0).ceil() as i32 * 32)
+            .min(self.area.rect.bottom - self.area.rect.top);
+        let (w, h) = (right - left, bottom - top);
+        if w <= 0 || h <= 0 {
+            unsafe {
+                let _ = ShowWindow(self.actor.0, SW_HIDE);
+            }
+            return Ok(());
+        }
+        if self
+            .objects_surface
+            .as_ref()
+            .is_none_or(|s| s.size() != (w, h))
+        {
+            self.objects_surface = Some(Surface::new(w, h)?);
             unsafe {
                 SetWindowRgn(self.actor.0, None, false);
             }
         }
-        self.actor_surface
-            .scene(primitives, self.area.scale, Point::default());
-        self.actor_surface
-            .present(self.actor.0, self.area.rect.left, self.area.rect.top)?;
+        let surface = self.objects_surface.as_mut().unwrap();
+        surface.scene(primitives, scale, Point::new(left as f32, top as f32));
+        surface.present(
+            self.actor.0,
+            self.area.rect.left + left,
+            self.area.rect.top + top,
+        )?;
         unsafe {
             if !IsWindowVisible(self.actor.0).as_bool() {
                 let _ = ShowWindow(self.actor.0, SW_SHOWNOACTIVATE);
@@ -808,6 +845,7 @@ impl Platform {
         }
         self.preview_surface = None;
         self.scenery_surface = None;
+        self.objects_surface = None;
     }
 }
 
@@ -1094,25 +1132,7 @@ impl Platform {
         let mut min = Point::new(f32::MAX, f32::MAX);
         let mut max = Point::new(0.0, 0.0);
         for primitive in primitives {
-            let (a, b) = match primitive {
-                Primitive::Circle { center, radius, .. } => (
-                    Point::new(center.x - radius, center.y - radius),
-                    Point::new(center.x + radius, center.y + radius),
-                ),
-                Primitive::Line {
-                    from, to, width, ..
-                } => (
-                    Point::new(from.x.min(to.x) - width, from.y.min(to.y) - width),
-                    Point::new(from.x.max(to.x) + width, from.y.max(to.y) + width),
-                ),
-                Primitive::Image { at, size, .. } => {
-                    (*at, Point::new(at.x + size.x, at.y + size.y))
-                }
-                Primitive::Text { at, text, size } => (
-                    *at,
-                    Point::new(at.x + text.len() as f32 * size, at.y + size * 1.5),
-                ),
-            };
+            let (a, b) = primitive.bounds();
             min.x = min.x.min(a.x);
             min.y = min.y.min(a.y);
             max.x = max.x.max(b.x);

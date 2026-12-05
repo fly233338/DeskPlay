@@ -43,9 +43,9 @@ src/
     windows/              # Native desktop access, windows, overlay, and input
   shared/                 # Game-independent helpers and reusable capabilities
   games/
-    basketball/            # Basketball
-    snooker.rs        # Future: billiards
-    curling.rs             # Future: curling
+    basketball/           # Basketball physics
+    snooker.rs            # Snooker
+    curling.rs            # Curling
 tests/                    # Integration tests, when needed
 ```
 

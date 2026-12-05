@@ -53,3 +53,25 @@ pub enum Primitive {
         size: f32,
     },
 }
+
+impl Primitive {
+    pub fn bounds(&self) -> (Point, Point) {
+        match self {
+            Self::Circle { center, radius, .. } => (
+                Point::new(center.x - radius, center.y - radius),
+                Point::new(center.x + radius, center.y + radius),
+            ),
+            Self::Line {
+                from, to, width, ..
+            } => (
+                Point::new(from.x.min(to.x) - width, from.y.min(to.y) - width),
+                Point::new(from.x.max(to.x) + width, from.y.max(to.y) + width),
+            ),
+            Self::Image { at, size, .. } => (*at, Point::new(at.x + size.x, at.y + size.y)),
+            Self::Text { at, text, size } => (
+                *at,
+                Point::new(at.x + text.len() as f32 * size, at.y + size * 1.5),
+            ),
+        }
+    }
+}

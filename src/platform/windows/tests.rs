@@ -295,6 +295,28 @@ fn native_lifecycle_and_measurements() {
         );
     }
     drop(cover);
+    let objects: Vec<_> = (0..22)
+        .map(|i| Primitive::Circle {
+            center: Point::new(
+                100.0 + (i % 11) as f32 * 55.0,
+                160.0 + (i / 11) as f32 * 55.0,
+            ),
+            radius: 20.0,
+            color: 0xffd7d9dd,
+            width: 0.0,
+        })
+        .collect();
+    let started = Instant::now();
+    let cpu = cpu_seconds();
+    for _ in 0..120 {
+        platform.draw_objects(&objects).unwrap();
+    }
+    println!(
+        "120 unpaced 22-object frames: {:.3}ms wall, {:.6}s CPU",
+        started.elapsed().as_secs_f64() * 1000.0,
+        cpu_seconds() - cpu
+    );
+    platform.hide();
     let handles = [
         platform.control.0,
         platform.actor.0,

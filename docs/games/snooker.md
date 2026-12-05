@@ -8,6 +8,6 @@ Reds score one point, colours two through seven. Alternate red and colour; after
 
 Hide rolls back an unfinished stroke, including score and positions. Resume continues from that snapshot. R starts a new rack. Switching games discards the rack. A work-area size change starts a newly fitted rack and retains the score.
 
-Physics uses fixed 120 Hz steps, equal-mass circle impulses, damped cushions and constant rolling resistance. Animation stops when all balls stop. Rendering reuses a single layered bitmap for the moving objects, with a separately cached static table and score.
+Physics uses fixed 120 Hz steps, equal-mass circle impulses, damped cushions and constant rolling resistance. Animation stops when all balls stop. Rendering reuses a cropped layered bitmap for the moving objects, with a separately cached static table and score.
 
 Validation: core rack separation, collision momentum, friction, red/colour scoring, foul deduction, clearance, pocket detection and interrupted-stroke rollback tests pass. Real mouse play and subjective pocket difficulty still require interactive acceptance.

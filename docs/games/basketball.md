@@ -41,14 +41,14 @@ Alt+Tab does not cancel a flying ball or hide the game; geometry changes retain 
 
 All visible desktop item types are eligible; the hidden-item attribute is still excluded and
 Windows' hidden-desktop-icons preference is respected. Scan at most 128 items, retaining up to
-8 images. A single worker handles initial load and subsequent entry refreshes. The UI does not
+22 randomly sampled images. A single worker handles initial load and subsequent entry refreshes. The UI does not
 wait for extraction. New results take effect only at a ready ball; a flying icon does not change.
 
 The old shortcut-only filter rejected the eight current desktop view items. A second issue was
 verified visually: IShellItemImageFactory returned identical generic paper images, even though
 calls succeeded. For local items, SHGetFileInfo now supplies the actual Shell icon; HICON lifetime
 and alpha/mask conversion are owned explicitly. Desktop item images are fitted proportionally
-with no orange backing. The built-in fallback is now the embedded realistic basketball PNG; a setting also allows using it exclusively.
+with no orange backing. The built-in fallback is the embedded realistic basketball PNG; a setting also allows using it exclusively.
 
 Slow/network/cloud/reparse items remain memory/cache-only. A local .lnk is eligible for extraction
 only if its stored target and optional icon path identify ordinary local files; no Resolve call is
@@ -86,4 +86,4 @@ Offline previews are under target/ and are not shipped or committed.
 1. Test the playable loop on the real desktop, then tune bounce damping, spawn range and pacing
    from observed gameplay; verify hiding, taskbar access and remaining composition behavior.
 2. Refine the implemented tray/settings and desktop layer behavior based on interactive feedback.
-3. Add restrained streak/high-score/net feedback. Audio, localization and other games stay later.
+3. Add restrained streak/high-score/net feedback. Audio and localization stay later. Snooker and Curling use the shared application lifecycle.

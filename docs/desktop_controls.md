@@ -17,8 +17,8 @@ Alt+Tab no longer disables the game. Flight and scoring continue behind ordinary
 leaving the desktop cancels only an in-progress aim and releases capture. Foreground and root
 window notifications coalesce layer updates; no window enumeration occurs per animation frame.
 The tool windows are inserted below ordinary windows and above the desktop, without activation,
-topmost flags, Explorer parenting or injection. Lock/suspend pauses updates; resume resets the
-clock without taking foreground focus. A prolonged native modal-menu dispatch gap is discarded,
+topmost flags, Explorer parenting or injection. Lock/suspend rolls back an unfinished throw and releases desktop hiding; resume restores the
+game without taking foreground focus. A prolonged native modal-menu dispatch gap is discarded,
 rather than cancelling a shot or simulating a large jump.
 
 ## Settings
@@ -63,10 +63,23 @@ for the built-in ImageGen prompts and embedded PNG assets.
 
 ## Multi-game update
 
-The arrows select Basketball or Snooker; selection ends the current game and Play starts the selected one. The native platform consumes only generic drawing data. The application dispatches to concrete game types; no plugin framework or additional dependencies are introduced.
+The arrows select Basketball, Snooker or Curling; selection ends the current game and Play starts the selected one. The native platform consumes only generic drawing data. The application dispatches to concrete game types; no plugin framework or additional dependencies are introduced.
 
 On entry, finish the asynchronous icon read before temporarily hiding Explorer's desktop list view. A scoped visibility guard restores the view on Hide, Esc, selection change, normal exit or a returned error. Originally hidden icons stay hidden. This does not modify the persisted desktop-icon preference, files, or item positions. Alt+Tab keeps both the game and the temporary hiding active. Suspend releases the visibility guard and resume reacquires it. Forced termination cannot run cleanup; no watchdog is installed.
 
 The current settings form is unchanged: the shortcut controls the selected game, while Object and Aim line remain Basketball options.
 
 First-batch checks: 18 ordinary tests plus three explicit Windows tests passed, including hiding/restoring the real Shell view, reading eight current icons, and unchanged GDI/USER handle counts over 100 offscreen lifecycle cycles. Live game mouse interaction remains unverified. Earlier binary and memory measurements above describe the previous release.
+
+## Final three-game validation — 2026-12-05
+
+- Basketball, Snooker and Curling are selectable in both directions; only one concrete game session exists at a time. Basketball artwork is decoded on demand and released when switching away.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 22 ordinary tests, three explicit Windows tests and `cargo build --release` passed.
+- The native tests successfully hid/restored the current desktop list view and read all eight visible desktop icons. Originally hidden-view handling and forced-process-termination recovery were not exercised on the real desktop; forced termination cannot execute the scoped restoration.
+- The moving-object bitmap is cropped to occupied bounds in 32-pixel increments, reused at unchanged dimensions and freed on Hide. Static table/house artwork remains on its separate click-through layer.
+- On the same local 150% DPI environment, 120 unpaced offscreen frames of 22 circles took 664.874 ms wall / 0.640625 CPU seconds, versus 1385.822 ms / 1.375000 CPU seconds with the full-area bitmap. This is a synthetic rendering comparison, not real gameplay FPS or a full-icon benchmark.
+- The native lifecycle check still reported GDI 44 → 44 and USER 15 → 15 after 100 cycles. Hidden 2-second CPU time was 0.000 seconds. Native hide calls measured 11.859 ms during capture and 6.873 ms during animation; these are not end-to-end input latency measurements.
+- Final release: 472,064 bytes (461 KiB). A newly started release process with the main panel and tray visible, after three seconds warm-up, used 14.61 MiB working set and 4.44 MiB private memory. The next five seconds used 0.000 measured CPU seconds. Gameplay memory varies with the occupied drawing area.
+- Both new layouts were rendered and visually inspected offline. The Windows computer-use helper was attempted again and failed with app-server OS error 3; real swipe/sweep feel, pocket difficulty, tray clicks, Alt+Tab, Explorer restart, other DPI settings and multiple monitors remain manual acceptance items.
+
+See [Snooker](games/snooker.md) and [Curling](games/curling.md) for controls and deliberate rule simplifications. Work-area size changes start a fitted Snooker rack (retaining score) or a fresh Curling round; neither game persists a session across process exits.
