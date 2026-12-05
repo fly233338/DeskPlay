@@ -1,9 +1,9 @@
 use super::locale;
-use super::renderer::Surface;
 use crate::shared::language::Text;
 use windows::{
     Win32::{
         Foundation::*,
+        System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::Result,
@@ -15,7 +15,21 @@ pub struct Tray {
 }
 impl Tray {
     pub fn new(hwnd: HWND) -> Result<Self> {
-        let icon = Surface::tray_icon()?;
+        // SAFETY: APP_ICON belongs to this module. Without LR_SHARED the tray owns
+        // the returned icon and releases it in Drop.
+        let icon = unsafe {
+            HICON(
+                LoadImageW(
+                    Some(GetModuleHandleW(None)?.into()),
+                    super::APP_ICON,
+                    IMAGE_ICON,
+                    GetSystemMetrics(SM_CXSMICON),
+                    GetSystemMetrics(SM_CYSMICON),
+                    IMAGE_FLAGS(0),
+                )?
+                .0,
+            )
+        };
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,

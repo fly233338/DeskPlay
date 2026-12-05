@@ -222,22 +222,6 @@ impl Surface {
         })
     }
 
-    pub fn tray_icon() -> Result<HICON> {
-        let mut image = Self::new(32, 32)?;
-        image.actor(None);
-        unsafe {
-            let mask_bits = [0u8; 128];
-            let mask = Bitmap {
-                handle: CreateBitmap(32, 32, 1, 1, Some(mask_bits.as_ptr().cast())),
-            };
-            CreateIconIndirect(&ICONINFO {
-                fIcon: true.into(),
-                hbmMask: mask.handle,
-                hbmColor: image._bitmap.handle,
-                ..Default::default()
-            })
-        }
-    }
     fn image(&mut self, image: &Icon, at: Point, size: Point) {
         let (width, height) = (self.width, self.height);
         let pixels = self.pixels();

@@ -38,6 +38,8 @@ use windows::{
 };
 
 const ICONS_READY: u32 = WM_APP + 1;
+// MAKEINTRESOURCEW encoding of the icon ID in assets/deskplay.rc; never dereferenced.
+const APP_ICON: PCWSTR = PCWSTR(101usize as *const u16);
 const FOREGROUND_CHANGED: u32 = WM_APP + 2;
 const HOTKEY: i32 = 1;
 const EXIT_HOTKEY: i32 = 3;
@@ -638,6 +640,8 @@ impl Platform {
                 style: CS_DBLCLKS,
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance.into(),
+                // LoadIconW returns a shared module resource; it must not be destroyed.
+                hIcon: LoadIconW(Some(instance.into()), APP_ICON)?,
                 lpszClassName: w!("DeskPlayWindow"),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
