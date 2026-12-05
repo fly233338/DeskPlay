@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 const STEP: f32 = 1.0 / 240.0;
 const GRAVITY: f32 = 650.0;
+const TEMPLATE_COUNT: u32 = 8;
 fn add(a: Point, b: Point) -> Point {
     Point::new(a.x + b.x, a.y + b.y)
 }
@@ -267,18 +268,21 @@ impl Game {
             .clamp(0.25, 1.5)
     }
     fn level(&mut self) {
+        let template = self.rng.next() % TEMPLATE_COUNT;
+        self.level_with_template(template);
+    }
+    fn level_with_template(&mut self, template: u32) {
         let s = self.scale();
-        let floor = self.height - 40.0 * s;
+        let floor = self.height * (0.72 + self.rng.signed() * 0.035);
         self.anchor = Point::new(
             self.width * 0.16,
-            floor - (150.0 + self.rng.signed() * 60.0) * s,
+            floor - (105.0 + self.rng.signed() * 25.0) * s,
         );
         self.bodies = vec![Body::new(
             Kind::Ground,
             Point::new(self.width / 2.0, floor + 50.0 * s),
             Point::new(self.width, 50.0 * s),
         )];
-        let template = self.rng.next() % 4;
         let rows = 2 + (self.rng.next() % 3) as usize;
         // Keep launch range bounded even on ultrawide desktops.
         let x = (self.anchor.x + (560.0 + (self.rng.signed() + 1.0) * 90.0) * s)
@@ -316,39 +320,106 @@ impl Game {
                     }
                 }
             }
-            _ => {
+            3 => {
                 block(-45.0, 48.0, 24.0, 96.0);
                 block(45.0, 48.0, 24.0, 96.0);
                 block(0.0, 106.0, 116.0, 20.0);
             }
-        }
-        let pig_y = match template {
-            0 => rows as f32 * 32.0 + 12.0,
-            1 => rows as f32 * 32.0 + 32.0,
-            2 => 108.0,
-            _ => 12.0,
-        };
-        let pig_x = if template == 2 { x + 34.0 * s } else { x };
-        self.bodies.push(Body::new(
-            Kind::Pig,
-            Point::new(pig_x, floor - pig_y * s),
-            Point::new(12.0 * s, 12.0 * s),
-        ));
-        if template == 1 {
-            self.bodies.push(Body::new(
-                Kind::Pig,
-                Point::new(x, floor - 12.0 * s),
-                Point::new(12.0 * s, 12.0 * s),
-            ));
+            4 => {
+                // Sheltered house: three pigs below a loaded roof.
+                for dx in [-56.0, 56.0] {
+                    block(dx, 48.0, 24.0, 96.0);
+                }
+                block(0.0, 108.0, 144.0, 24.0);
+                for dx in [-40.0, 0.0, 40.0] {
+                    block(dx, 136.0, 32.0, 32.0);
+                }
+            }
+            5 => {
+                // Two storeys, with pigs in the lower cells and upper room.
+                for dx in [-64.0, 0.0, 64.0] {
+                    block(dx, 32.0, 20.0, 64.0);
+                }
+                block(0.0, 72.0, 148.0, 16.0);
+                for dx in [-64.0, 64.0] {
+                    block(dx, 112.0, 20.0, 64.0);
+                }
+                block(0.0, 152.0, 148.0, 16.0);
+            }
+            6 => {
+                // Low bunker: all targets shelter beneath one heavy roof.
+                for dx in [-80.0, 80.0] {
+                    block(dx, 32.0, 32.0, 64.0);
+                }
+                block(0.0, 80.0, 192.0, 32.0);
+            }
+            _ => {
+                // Row houses: three protected cells and a shared roof.
+                for dx in [-96.0, -32.0, 32.0, 96.0] {
+                    block(dx, 40.0, 16.0, 80.0);
+                }
+                block(0.0, 90.0, 240.0, 20.0);
+            }
         }
         let count = 3 + (self.rng.next() % 3) as usize;
-        for dx in [-100.0, 100.0, -134.0, 134.0] {
-            if self.pigs() >= count {
-                break;
-            }
+        let slots: Vec<(f32, f32)> = match template {
+            0 => vec![
+                (0.0, rows as f32 * 32.0 + 12.0),
+                (-100.0, 12.0),
+                (100.0, 12.0),
+                (-134.0, 12.0),
+                (134.0, 12.0),
+            ],
+            1 => vec![
+                (0.0, 12.0),
+                (0.0, rows as f32 * 32.0 + 32.0),
+                (-100.0, 12.0),
+                (100.0, 12.0),
+                (-134.0, 12.0),
+            ],
+            2 => vec![
+                (34.0, 108.0),
+                (-100.0, 12.0),
+                (100.0, 12.0),
+                (-134.0, 12.0),
+                (134.0, 12.0),
+            ],
+            3 => vec![
+                (0.0, 12.0),
+                (-100.0, 12.0),
+                (100.0, 12.0),
+                (-134.0, 12.0),
+                (134.0, 12.0),
+            ],
+            4 => vec![
+                (-28.0, 12.0),
+                (0.0, 12.0),
+                (28.0, 12.0),
+                (-112.0, 12.0),
+                (112.0, 12.0),
+            ],
+            5 => vec![
+                (-32.0, 12.0),
+                (32.0, 12.0),
+                (0.0, 92.0),
+                (-32.0, 92.0),
+                (32.0, 92.0),
+            ],
+            6 => (0..count)
+                .map(|i| ((i as f32 - (count - 1) as f32 * 0.5) * 24.0, 12.0))
+                .collect(),
+            _ => vec![
+                (-64.0, 12.0),
+                (0.0, 12.0),
+                (64.0, 12.0),
+                (-48.0, 112.0),
+                (48.0, 112.0),
+            ],
+        };
+        for (dx, y) in slots.into_iter().take(count) {
             self.bodies.push(Body::new(
                 Kind::Pig,
-                Point::new(x + dx * s, floor - 12.0 * s),
+                Point::new(x + dx * s, floor - y * s),
                 Point::new(12.0 * s, 12.0 * s),
             ));
         }
@@ -529,10 +600,60 @@ impl Game {
     pub fn scenery(&self, _language: Language) -> Vec<Primitive> {
         vec![]
     }
+    fn draw_sling(&self, out: &mut Vec<Primitive>, icons: &[Arc<Icon>]) {
+        let s = self.scale();
+        let image = icons.get((self.art as usize + 2) % icons.len().max(1));
+        for (x, y) in [
+            (-24.0, 0.0),
+            (-16.0, 18.0),
+            (-8.0, 34.0),
+            (8.0, 34.0),
+            (16.0, 18.0),
+            (24.0, 0.0),
+            (0.0, 50.0),
+            (0.0, 66.0),
+        ] {
+            let center = add(self.anchor, Point::new(x * s, y * s));
+            if let Some(image) = image {
+                out.push(Primitive::Sprite {
+                    center,
+                    size: Point::new(18.0 * s, 18.0 * s),
+                    angle: 0.0,
+                    opacity: 1.0,
+                    image: image.clone(),
+                });
+            } else {
+                out.push(Primitive::Circle {
+                    center,
+                    radius: 8.0 * s,
+                    color: 0xffb8a080,
+                    width: 0.0,
+                });
+            }
+        }
+        let pouch = self.drag.unwrap_or(self.anchor);
+        for x in [-24.0, 24.0] {
+            out.push(Primitive::Line {
+                from: add(self.anchor, Point::new(x * s, 0.0)),
+                to: pouch,
+                color: 0xffc5aa87,
+                width: 2.0 * s,
+            });
+        }
+    }
     pub fn objects(&self, icons: &[Arc<Icon>], language: Language) -> Vec<Primitive> {
         let mut out = vec![];
         let s = self.scale();
-        for b in &self.bodies {
+        self.draw_sling(&mut out, icons);
+        // Targets are inside the structure, not painted over fallen beams. The
+        // bird is last so its pouch remains readable over the launcher frame.
+        for b in self
+            .bodies
+            .iter()
+            .filter(|b| b.kind == Kind::Pig)
+            .chain(self.bodies.iter().filter(|b| b.kind == Kind::Block))
+            .chain(self.bodies.iter().filter(|b| b.kind == Kind::Bird))
+        {
             if !b.live || b.kind == Kind::Ground {
                 continue;
             }
@@ -605,12 +726,6 @@ impl Game {
         }
         if let Some(p) = self.drag {
             let v = self.launch();
-            out.push(Primitive::Line {
-                from: self.anchor,
-                to: p,
-                color: 0xffaab4c8,
-                width: 2.0 * s,
-            });
             for i in 1..=14 {
                 let t = i as f32 * 0.055;
                 out.push(Primitive::Circle {
@@ -637,13 +752,36 @@ mod tests {
     use super::*;
     #[test]
     fn buildings_settle_and_rounds_restart_or_rollback() {
-        for seed in 1..9 {
+        for template in 0..TEMPLATE_COUNT {
+            let seed = template as u64 + 1;
             let mut g = Game::new(1280.0, 720.0);
             g.rng = Random::new(seed);
-            g.level();
+            g.level_with_template(template);
             let pigs = g.pigs();
             assert!((3..=5).contains(&pigs));
             assert!(!g.needs_tick());
+            let floor = g.bodies[0].p.y - g.bodies[0].half.y;
+            assert!(floor < g.height * 0.76 && g.anchor.y < g.height * 0.66);
+            assert!(g.anchor.y + 75.0 * g.scale() <= floor);
+            if template >= 4 {
+                let sheltered = g
+                    .bodies
+                    .iter()
+                    .filter(|b| b.kind == Kind::Pig)
+                    .filter(|pig| {
+                        g.bodies.iter().any(|roof| {
+                            roof.kind == Kind::Block
+                                && roof.half.x > roof.half.y
+                                && roof.p.y + roof.half.y < pig.p.y - pig.half.y
+                                && (roof.p.x - pig.p.x).abs() < roof.half.x - pig.half.x
+                        })
+                    })
+                    .count();
+                assert!(
+                    sheltered >= 3,
+                    "template {template} must shelter at least three pigs"
+                );
+            }
             let before: Vec<_> = g.bodies.iter().map(|b| b.p).collect();
             for _ in 0..240 {
                 g.step(false);

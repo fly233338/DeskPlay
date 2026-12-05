@@ -165,8 +165,8 @@ impl Language {
                 "Left/Right move, Up rotates, Down soft-drops, and Space hard-drops. Complete rows to clear them; reaching the top ends the game. The next piece appears on the right.",
             ),
             Text::AngryBirdsHelp => (
-                "左侧图标是鸟，带绿色小标记的是猪，其余图标组成建筑。把鸟向后拉，松手发射，虚线提示抛物线。每关 3 次，撞击猪或让建筑倒塌砸中猪，每次发射后固定 3 秒换下一只鸟，并停止剩余物体的运动。清空全部猪立即自动进入下一关，建筑、位置和图标重新随机。三次用完仍未过关时自动刷新建筑和图标，开始新一局。R 可随时主动重开。暂停会暂停计时。",
-                "The left icon is the bird; green markers identify pigs, and the other icons form buildings. Pull the bird backward and release; dots preview its arc. Each level has three birds. Hit pigs directly or topple buildings onto them. A new bird is ready three seconds after launch, and remaining motion stops. Clearing all pigs immediately generates the next level with new buildings, positions and icons. After three unsuccessful birds, a new level starts automatically with fresh buildings and icons. R can restart at any time. Pause freezes the countdown.",
+                "左侧 Y 形图标弹弓中的是鸟，带绿色小标记的是猪，其余图标组成建筑。有些猪藏在屋顶和梁柱之间，可以打倒支撑，让建筑压住它们。把鸟向后拉，松手发射，虚线提示抛物线。每关 3 次，撞击猪或让建筑倒塌砸中猪，每次发射后固定 3 秒换下一只鸟，并停止剩余物体的运动。清空全部猪立即自动进入下一关，建筑、位置和图标重新随机。三次用完仍未过关时自动刷新建筑和图标，开始新一局。R 可随时主动重开。暂停会暂停计时。",
+                "The bird sits in the Y-shaped icon slingshot on the left. Green markers identify pigs; the other icons form buildings. Some pigs shelter between roofs and pillars: topple the supports to bring the building down on them. Pull the bird backward and release; dots preview its arc. Each level has three birds. Hit pigs directly or topple buildings onto them. A new bird is ready three seconds after launch, and remaining motion stops. Clearing all pigs immediately generates the next level with new buildings, positions and icons. After three unsuccessful birds, a new level starts automatically with fresh buildings and icons. R can restart at any time. Pause freezes the countdown.",
             ),
             Text::HockeyHelp => (
                 "拖动左侧球拍，守住左侧球门，把冰球打进右侧球门。双方交替发球，共 10 球，进球多者获胜。球门两根图标门柱之间是有效开口，球必须完整越过门线。冰球会持续减速，击打可重新加速。难度控制电脑反应、速度和误差。",
