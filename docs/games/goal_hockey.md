@@ -1,4 +1,4 @@
-# Hotkey
+# Hockey
 
 Paddle-based air hockey rather than isolated penalty shots. The player drags the left icon paddle with a thin blue cue; the computer controls the right icon paddle with a thin red cue. The long play area runs horizontally across the desktop. Both defend their own goal and can strike/deflect the puck repeatedly until a goal. There is no separate goalkeeper. Only goals, paddles, puck and score are drawn over the desktop. There is no pitch border, center line or background fill; rebounds use invisible physical boundaries.
 
@@ -12,14 +12,14 @@ Esc hides and restores the current ball to its serve state, preserving completed
 
 Tests cover swept contact, high-speed paddle/post reflection, computer serve, ten alternating balls and draws, stall recovery, interruption, difficulty timing, reproducible seeded decisions and speed bounds. Offline layout and native presentation are checked; AI balance and real drag responsiveness remain manual acceptance.
 
-Hotkey is the game name in both languages (not the shortcut setting); the internal module remains goal_hockey. Rally status is omitted during play; only scores and ball count remain, with localized serve/result messages.
+Hockey is the game name in both languages (not the shortcut setting); the internal module remains goal_hockey. Rally status is omitted during play; only scores and ball count remain, with localized serve/result messages.
 
 At the start of an incoming attack, AI has an 8% chance to hesitate for 250–400 ms, at most once per attack and with a three-second cooldown. The hesitation only affects paddle targeting; it never edits puck motion or score. Pausing freezes this state as well.
 
 
 ## Low-cost rendering
 
-Hotkey now caches one small bitmap for each paddle and the puck. The player uses the existing input window; the other two native layers are click-through and do not activate. Frames reposition those cached bitmaps instead of clearing, drawing and uploading a desktop-wide composite. Score/goal scenery is refreshed only when the score, ball, serve state, language or layout changes. Mouse movement updates the target but does not request an additional render; the existing animation timer supplies frames. Swept collision stays enabled at 120 Hz. Hide destroys the extra sprite windows and releases their surfaces.
+Hockey now caches one small bitmap for each paddle and the puck. The player uses the existing input window; the other two native layers are click-through and do not activate. Frames reposition those cached bitmaps instead of clearing, drawing and uploading a desktop-wide composite. Score/goal scenery is refreshed only when the score, ball, serve state, language or layout changes. Mouse movement updates the target but does not request an additional render; the existing animation timer supplies frames. Swept collision stays enabled at 120 Hz. Hide destroys the extra sprite windows and releases their surfaces.
 
 At 2512 x 1392 physical pixels (150% DPI), the offscreen hockey_render_cost comparison moved the same three shapes along identical paths for 120 frames. Composite rendering took 1604.108 ms wall / 1.640625 s CPU; cached sprites took 242.436 ms wall / 0.125000 s CPU. Moving bitmap area fell from 1,837,056 to 18,928 pixels. Hidden two-second CPU delta was 0.000000 s at OS accounting resolution. These are native API-path measurements, not a guarantee of on-screen FPS or system-wide CPU consumption. The test also checks capture, click-through styles, restore, and destruction of extra windows.
 

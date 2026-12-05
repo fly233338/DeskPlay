@@ -255,7 +255,7 @@ mod tests {
             ..Settings::default()
         };
         SettingsPage {
-            title: "Stack",
+            title: "Tetris",
             help: Some(crate::shared::language::Text::StackHelp),
             options: &[],
         }

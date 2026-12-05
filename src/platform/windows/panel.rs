@@ -668,12 +668,12 @@ fn export_panel_preview() {
                     options: &[BasketballAim],
                 }),
                 Some(SettingsPage {
-                    title: "Stack",
+                    title: "Tetris",
                     help: Some(crate::shared::language::Text::StackHelp),
                     options: &[],
                 }),
                 Some(SettingsPage {
-                    title: "Hotkey",
+                    title: "Hockey",
                     help: Some(crate::shared::language::Text::HockeyHelp),
                     options: &[HockeyDifficulty],
                 }),

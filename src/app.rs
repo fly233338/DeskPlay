@@ -56,7 +56,7 @@ impl Selection {
                 options: &[SnookerAim, SnookerPenalty],
             },
             Self::Blocks => SettingsPage {
-                title: "Stack",
+                title: "Tetris",
                 help: Some(crate::shared::language::Text::StackHelp),
                 options: &[],
             },
@@ -66,7 +66,7 @@ impl Selection {
                 options: &[],
             },
             Self::GoalHockey => SettingsPage {
-                title: "Hotkey",
+                title: "Hockey",
                 help: Some(crate::shared::language::Text::HockeyHelp),
                 options: &[HockeyDifficulty],
             },

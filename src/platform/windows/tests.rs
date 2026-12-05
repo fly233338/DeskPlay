@@ -668,7 +668,7 @@ fn localized_panel_animation_and_settings() {
     };
     assert!(platform.save_settings(candidate, || Ok(())));
     platform.settings_page(SettingsPage {
-        title: "Stack",
+        title: "Tetris",
         help: Some(crate::shared::language::Text::StackHelp),
         options: &[],
     });

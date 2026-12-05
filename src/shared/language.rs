@@ -58,7 +58,12 @@ pub enum Text {
     CurlingHelp,
     StackHelp,
     AngryBirdsHelp,
+    BasketballName,
+    SnookerName,
+    CurlingName,
+    TetrisName,
     AngryBirdsName,
+    HockeyName,
     HockeyHelp,
 
     Continue,
@@ -135,15 +140,25 @@ pub enum Text {
 }
 impl Language {
     pub fn game_name(self, name: &'static str) -> &'static str {
-        if name == "Angry Birds" {
-            self.text(Text::AngryBirdsName)
-        } else {
-            name
-        }
+        let key = match name {
+            "Basketball" => Text::BasketballName,
+            "Snooker" => Text::SnookerName,
+            "Curling" => Text::CurlingName,
+            "Tetris" => Text::TetrisName,
+            "Angry Birds" => Text::AngryBirdsName,
+            "Hockey" => Text::HockeyName,
+            _ => return name,
+        };
+        self.text(key)
     }
     pub fn text(self, key: Text) -> &'static str {
         let (zh, en) = match key {
+            Text::BasketballName => ("篮球", "Basketball"),
+            Text::SnookerName => ("斯诺克", "Snooker"),
+            Text::CurlingName => ("冰壶", "Curling"),
+            Text::TetrisName => ("俄罗斯方块", "Tetris"),
             Text::AngryBirdsName => ("愤怒的小鸟", "Angry Birds"),
+            Text::HockeyName => ("曲棍球", "Hockey"),
             Text::CommonHelp => (
                 "Esc 返回桌面；R 或 Ctrl+Alt+R 重新开始。暂停保留当前进度，隐藏会撤回未完成的操作。真实桌面图标和文件不会移动。",
                 "Esc returns to the desktop; R or Ctrl+Alt+R restarts. Pause preserves progress; hiding rolls back an unfinished action. Real desktop icons and files never move.",
@@ -294,9 +309,9 @@ pub const GAME_NAMES: [&str; 6] = [
     "Basketball",
     "Snooker",
     "Curling",
-    "Stack",
+    "Tetris",
     "Angry Birds",
-    "Hotkey",
+    "Hockey",
 ];
 pub const GAME_HINTS: [Text; 6] = [
     Text::BasketballHint,
@@ -322,5 +337,21 @@ mod tests {
         assert_eq!(Language::Chinese.format(Text::Score, &[&12]), "得分 12");
         assert_eq!(Language::English.format(Text::Score, &[&12]), "Score 12");
         assert_eq!(Language::Chinese.text(Text::BasketballHint), "Mamba out");
+    }
+    #[test]
+    fn game_names_follow_the_selected_language() {
+        let chinese = [
+            "篮球",
+            "斯诺克",
+            "冰壶",
+            "俄罗斯方块",
+            "愤怒的小鸟",
+            "曲棍球",
+        ];
+        for (english, chinese) in GAME_NAMES.into_iter().zip(chinese) {
+            assert_eq!(Language::Chinese.game_name(english), chinese);
+            assert_eq!(Language::English.game_name(english), english);
+        }
+        assert_eq!(Language::Chinese.game_name("DeskPlay"), "DeskPlay");
     }
 }
