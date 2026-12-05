@@ -242,6 +242,10 @@ impl App {
     }
 }
 pub fn run() -> windows::core::Result<()> {
+    let Some(_instance) = crate::platform::windows::Instance::acquire()? else {
+        return Ok(());
+    };
+    DesktopVisibility::recover()?;
     let configuration = settings::load();
     let mut platform = Platform::new(configuration)?;
     platform.settings_page(Selection::Basketball.settings_page());
@@ -342,6 +346,11 @@ pub fn run() -> windows::core::Result<()> {
                     redraw = true;
                     restack = true;
                 }
+            }
+            Event::DesktopChanged => {
+                app.hide(&mut platform);
+                app.invalidate();
+                platform.status("Ready");
             }
             Event::Environment => {
                 platform.refresh_geometry()?;

@@ -14,7 +14,7 @@ use windows::{
     core::{Interface, Result},
 };
 
-struct Apartment;
+pub(super) struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe {
@@ -277,56 +277,6 @@ fn copy_pixels(bitmap: &Bitmap) -> Option<Icon> {
     }
 }
 
-/// Owns only the temporary visibility change, never Explorer's persisted folder flags.
-pub struct DesktopVisibility {
-    window: windows::Win32::Foundation::HWND,
-    restore: bool,
-}
-impl DesktopVisibility {
-    pub fn acquire() -> Result<Self> {
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        // SAFETY: COM interfaces remain in this apartment; the borrowed Explorer HWND is not destroyed.
-        unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-            let _apartment = Apartment;
-            let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
-            let empty = VARIANT::default();
-            let mut id = 0;
-            let dispatch =
-                shell.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut id, SWFO_NEEDDISPATCH)?;
-            let provider: IServiceProvider = dispatch.cast()?;
-            let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser)?;
-            let view = browser.QueryActiveShellView()?;
-            let parent = view.GetWindow()?;
-            let window =
-                FindWindowExW(Some(parent), None, windows::core::w!("SysListView32"), None)?;
-            let restore = IsWindowVisible(window).as_bool();
-            let guard = Self { window, restore };
-            if restore {
-                let _ = ShowWindow(window, SW_HIDE);
-            }
-            if IsWindowVisible(window).as_bool() {
-                return Err(windows::core::Error::new(
-                    windows::Win32::Foundation::E_FAIL,
-                    "Could not hide desktop icons",
-                ));
-            }
-            Ok(guard)
-        }
-    }
-}
-impl Drop for DesktopVisibility {
-    fn drop(&mut self) {
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        // SAFETY: restore only the view this guard hid; Explorer may have destroyed it meanwhile.
-        unsafe {
-            if self.restore && IsWindow(Some(self.window)).as_bool() {
-                let _ = ShowWindow(self.window, SW_SHOWNA);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,21 +314,5 @@ mod tests {
             }
             Err(error) => panic!("Shell cache probe failed: {error}"),
         }
-    }
-}
-
-#[cfg(test)]
-mod visibility_tests {
-    use super::*;
-    #[test]
-    #[ignore = "Briefly hides and restores the real desktop icon view"]
-    fn desktop_visibility_restores() {
-        use windows::Win32::UI::WindowsAndMessaging::*;
-        let guard = DesktopVisibility::acquire().unwrap();
-        let hwnd = guard.window;
-        let original = guard.restore;
-        assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
-        drop(guard);
-        assert_eq!(unsafe { IsWindowVisible(hwnd) }.as_bool(), original);
     }
 }

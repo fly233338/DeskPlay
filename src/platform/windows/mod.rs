@@ -1,5 +1,9 @@
 mod desktop;
-pub use desktop::DesktopVisibility;
+mod desktop_state;
+pub use desktop_state::DesktopVisibility;
+mod files;
+mod instance;
+pub use instance::{Instance, notify_existing};
 mod images;
 mod panel;
 mod renderer;
@@ -50,6 +54,7 @@ pub enum Event {
     Tick,
     Foreground,
     Environment,
+    DesktopChanged,
     StartExpired,
     Icons(Vec<Icon>),
     Quit,
@@ -1182,7 +1187,7 @@ impl Platform {
                     if let Some(tray) = &self.tray {
                         let _ = tray.add();
                     }
-                    continue;
+                    return Some(Event::DesktopChanged);
                 }
                 NativeEvent::Command(102) => Event::Restart,
                 NativeEvent::Command(101) => Event::Toggle,
