@@ -541,3 +541,140 @@ fn native_lifecycle_and_measurements() {
         assert!(handles.into_iter().all(|h| !IsWindow(Some(h)).as_bool()));
     }
 }
+
+#[test]
+#[ignore = "Offscreen native rendering benchmark and keyboard routing"]
+fn new_games_render_and_input_measurements() {
+    use crate::games::{blocks, bowling, goal_hockey};
+    use std::sync::Arc;
+    let mut platform = Platform::create(false).unwrap();
+    let pixel_width = platform.area.rect.right - platform.area.rect.left;
+    let pixel_height = platform.area.rect.bottom - platform.area.rect.top;
+    platform.area.rect = RECT {
+        left: -32000,
+        top: -32000,
+        right: -32000 + pixel_width,
+        bottom: -32000 + pixel_height,
+    };
+    let (w, h) = platform.dimensions();
+    let image = Arc::new(Icon {
+        width: 64,
+        height: 64,
+        pixels: vec![0xff8ab6e8; 64 * 64],
+    });
+    let icons = vec![image.clone()];
+    let mut blocks = blocks::Game::new(w, h);
+    let mut bowling = bowling::Game::new(w, h);
+    let mut hockey = goal_hockey::Game::new(w, h);
+    for game in 0..3 {
+        let scene = match game {
+            0 => blocks.scenery(),
+            1 => bowling.scenery(),
+            _ => hockey.scenery(),
+        };
+        platform.set_scene(&scene).unwrap();
+        let started = Instant::now();
+        let cpu = cpu_seconds();
+        for _ in 0..120 {
+            let objects = match game {
+                0 => {
+                    blocks.update(1.0 / 60.0);
+                    blocks.objects(&icons)
+                }
+                1 => {
+                    bowling.update(1.0 / 60.0);
+                    bowling.objects(&icons)
+                }
+                _ => {
+                    hockey.update(1.0 / 60.0);
+                    hockey.objects(&icons)
+                }
+            };
+            platform.draw_objects(&objects).unwrap();
+        }
+        println!(
+            "Game {game}: 120 unpaced update/render/present calls {:.3}ms wall, {:.6}s CPU",
+            started.elapsed().as_secs_f64() * 1000.0,
+            cpu_seconds() - cpu
+        );
+        platform.hide();
+    }
+    platform.keyboard_input(true);
+    let full_board = (0..200)
+        .map(|i| Primitive::Image {
+            at: Point::new(
+                200.0 + (i % 10) as f32 * 28.0,
+                80.0 + (i / 10) as f32 * 28.0,
+            ),
+            size: Point::new(24.0, 24.0),
+            image: image.clone(),
+        })
+        .collect::<Vec<_>>();
+    let began = Instant::now();
+    for _ in 0..120 {
+        platform.draw_objects(&full_board).unwrap();
+    }
+    println!(
+        "Full 200-icon board: 120 unpaced frames {:.3}ms wall",
+        began.elapsed().as_secs_f64() * 1000.0
+    );
+    // Exercise a near-full board and transformed icons at the current desktop DPI.
+    let started = Instant::now();
+    for frame in 0..120 {
+        let objects = (0..200)
+            .map(|i| Primitive::Sprite {
+                center: Point::new(
+                    200.0 + (i % 10) as f32 * 28.0,
+                    80.0 + (i / 10) as f32 * 28.0,
+                ),
+                size: Point::new(24.0, 24.0),
+                angle: frame as f32 * 0.015,
+                opacity: 0.8,
+                image: image.clone(),
+            })
+            .collect::<Vec<_>>();
+        platform.draw_objects(&objects).unwrap();
+    }
+    println!(
+        "200 rotated icons: 120 unpaced frames {:.3}ms wall",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    pump();
+    while platform.pending_event().is_some() {}
+    unsafe {
+        SendMessageW(
+            platform.actor.0,
+            WM_KEYDOWN,
+            Some(WPARAM(37)),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            platform.actor.0,
+            WM_KEYDOWN,
+            Some(WPARAM(37)),
+            Some(LPARAM(1 << 30)),
+        );
+        SendMessageW(
+            platform.actor.0,
+            WM_KEYUP,
+            Some(WPARAM(37)),
+            Some(LPARAM(0)),
+        );
+    }
+    assert!(matches!(
+        platform.pending_event(),
+        Some(Event::Key(GameKey::Left, true))
+    ));
+    assert!(matches!(
+        platform.pending_event(),
+        Some(Event::Key(GameKey::Left, false))
+    ));
+    assert!(platform.pending_event().is_none());
+    platform.animate(true).unwrap();
+    platform.hide();
+    assert!(!platform.timer);
+    pump();
+    let cpu = cpu_seconds();
+    std::thread::sleep(Duration::from_secs(2));
+    println!("New games hidden 2s CPU: {:.6}s", cpu_seconds() - cpu);
+}

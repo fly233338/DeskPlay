@@ -179,6 +179,39 @@ impl Surface {
         }
     }
 
+    fn sprite(&mut self, image: &Icon, center: Point, size: Point, angle: f32, opacity: f32) {
+        if size.x <= 0.0 || size.y <= 0.0 {
+            return;
+        }
+        let (sin, cos) = angle.sin_cos();
+        let rx = (size.x * cos.abs() + size.y * sin.abs()) * 0.5;
+        let ry = (size.x * sin.abs() + size.y * cos.abs()) * 0.5;
+        let (width, height) = (self.width, self.height);
+        let pixels = self.pixels();
+        // Inverse sample the borrowed source directly: no rotated bitmap allocations.
+        for y in
+            ((center.y - ry).floor() as i32).max(0)..((center.y + ry).ceil() as i32).min(height)
+        {
+            for x in
+                ((center.x - rx).floor() as i32).max(0)..((center.x + rx).ceil() as i32).min(width)
+            {
+                let dx = x as f32 + 0.5 - center.x;
+                let dy = y as f32 + 0.5 - center.y;
+                let u = (dx * cos + dy * sin) / size.x + 0.5;
+                let v = (-dx * sin + dy * cos) / size.y + 0.5;
+                if (0.0..1.0).contains(&u) && (0.0..1.0).contains(&v) {
+                    let sx = (u * image.width as f32) as usize;
+                    let sy = (v * image.height as f32) as usize;
+                    blend(
+                        &mut pixels[(y * width + x) as usize],
+                        image.pixels[sy * image.width + sx],
+                        opacity.clamp(0.0, 1.0),
+                    );
+                }
+            }
+        }
+    }
+
     pub fn actor(&mut self, icon: Option<&Icon>) {
         self.clear();
         let size = self.width;
@@ -238,6 +271,21 @@ impl Surface {
                 }
                 Primitive::Image { at, size, image } => {
                     self.image(image, map(*at), Point::new(size.x * scale, size.y * scale))
+                }
+                Primitive::Sprite {
+                    center,
+                    size,
+                    angle,
+                    opacity,
+                    image,
+                } => {
+                    self.sprite(
+                        image,
+                        map(*center),
+                        Point::new(size.x * scale, size.y * scale),
+                        *angle,
+                        *opacity,
+                    );
                 }
                 Primitive::Text { at, text, size } => {
                     let at = map(*at);
@@ -403,4 +451,35 @@ fn blend(destination: &mut u32, color: u32, coverage: f32) {
     let composite =
         |shift: u32| (channel(shift) + ((*destination >> shift) & 255) * inverse / 255).min(255);
     *destination = composite(24) << 24 | composite(16) << 16 | composite(8) << 8 | composite(0);
+}
+
+#[cfg(test)]
+mod transformed_sprite_tests {
+    use super::*;
+    #[test]
+    fn rotated_bounds_and_premultiplied_fade() {
+        let icon = std::sync::Arc::new(Icon {
+            width: 2,
+            height: 1,
+            pixels: vec![0xffff0000, 0xff00ff00],
+        });
+        let primitive = Primitive::Sprite {
+            center: Point::new(10.0, 10.0),
+            size: Point::new(8.0, 4.0),
+            angle: std::f32::consts::FRAC_PI_2,
+            opacity: 0.5,
+            image: icon,
+        };
+        let (min, max) = primitive.bounds();
+        assert!((min.x - 8.0).abs() < 0.001 && (min.y - 6.0).abs() < 0.001);
+        assert!((max.x - 12.0).abs() < 0.001 && (max.y - 14.0).abs() < 0.001);
+        let mut surface = Surface::new(20, 20).unwrap();
+        surface.scene(&[primitive], 1.0, Point::default());
+        let pixels = surface.pixels();
+        assert_eq!(pixels.iter().filter(|&&p| p != 0).count(), 32);
+        assert!(pixels.iter().filter(|&&p| p != 0).all(|&p| p >> 24 == 128));
+        assert_eq!(pixels[7 * 20 + 9], 0x80800000);
+        assert_eq!(pixels[12 * 20 + 9], 0x80008000);
+        assert_eq!(pixels[5 * 20 + 9], 0);
+    }
 }

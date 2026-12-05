@@ -1,5 +1,15 @@
 pub mod placement;
+pub mod random;
 pub mod settings;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Space,
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -48,6 +58,13 @@ pub enum Primitive {
         size: Point,
         image: std::sync::Arc<Icon>,
     },
+    Sprite {
+        center: Point,
+        size: Point,
+        angle: f32,
+        opacity: f32,
+        image: std::sync::Arc<Icon>,
+    },
     Text {
         at: Point,
         text: String,
@@ -69,6 +86,20 @@ impl Primitive {
                 Point::new(from.x.max(to.x) + width, from.y.max(to.y) + width),
             ),
             Self::Image { at, size, .. } => (*at, Point::new(at.x + size.x, at.y + size.y)),
+            Self::Sprite {
+                center,
+                size,
+                angle,
+                ..
+            } => {
+                let (sin, cos) = angle.sin_cos();
+                let x = (size.x * cos.abs() + size.y * sin.abs()) * 0.5;
+                let y = (size.x * sin.abs() + size.y * cos.abs()) * 0.5;
+                (
+                    Point::new(center.x - x, center.y - y),
+                    Point::new(center.x + x, center.y + y),
+                )
+            }
             Self::Text { at, text, size } => (
                 *at,
                 Point::new(at.x + text.len() as f32 * size, at.y + size * 1.5),

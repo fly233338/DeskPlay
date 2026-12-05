@@ -1,10 +1,10 @@
 mod basketball_session;
 mod settings;
 use crate::{
-    games::{basketball, curling, snooker},
+    games::{basketball, blocks, bowling, curling, goal_hockey, snooker},
     platform::windows::{DesktopVisibility, Event, Platform},
     shared::{
-        Icon, Point,
+        GameKey, Icon, Point,
         placement::{MovableIcon, Placement},
         settings::{SettingOption, Settings, SettingsPage},
     },
@@ -17,9 +17,19 @@ enum Selection {
     Basketball,
     Snooker,
     Curling,
+    Blocks,
+    Bowling,
+    GoalHockey,
 }
 impl Selection {
-    const ALL: &'static [Self] = &[Self::Basketball, Self::Snooker, Self::Curling];
+    const ALL: &'static [Self] = &[
+        Self::Basketball,
+        Self::Snooker,
+        Self::Curling,
+        Self::Blocks,
+        Self::Bowling,
+        Self::GoalHockey,
+    ];
     fn cycle(self, direction: i32) -> Self {
         let index = Self::ALL.iter().position(|&game| game == self).unwrap() as i32;
         Self::ALL[(index + direction).rem_euclid(Self::ALL.len() as i32) as usize]
@@ -35,6 +45,18 @@ impl Selection {
                 title: "Snooker",
                 options: &[SnookerAim, SnookerPenalty],
             },
+            Self::Blocks => SettingsPage {
+                title: "Blocks",
+                options: &[],
+            },
+            Self::Bowling => SettingsPage {
+                title: "Bowling",
+                options: &[],
+            },
+            Self::GoalHockey => SettingsPage {
+                title: "Goal Hockey",
+                options: &[HockeyDifficulty],
+            },
             Self::Curling => SettingsPage {
                 title: "Curling",
                 options: &[CurlingSensitivity],
@@ -46,6 +68,9 @@ impl Selection {
             Self::Basketball => ("Basketball", "Take a shot."),
             Self::Snooker => ("Snooker", "Make your break."),
             Self::Curling => ("Curling", "Slide. Sweep. Settle."),
+            Self::Blocks => ("Blocks", "Drop. Rotate. Clear."),
+            Self::Bowling => ("Bowling", "Roll a strike."),
+            Self::GoalHockey => ("Goal Hockey", "Strike. Defend. Score."),
         }
     }
 }
@@ -53,6 +78,9 @@ enum Game {
     Basketball(BasketballSession),
     Snooker(snooker::Game),
     Curling(curling::Game),
+    Blocks(Box<blocks::Game>),
+    Bowling(bowling::Game),
+    GoalHockey(goal_hockey::Game),
 }
 impl Game {
     fn new(selected: Selection, w: f32, h: f32) -> Self {
@@ -60,6 +88,9 @@ impl Game {
             Selection::Basketball => Self::Basketball(BasketballSession::new(w, h)),
             Selection::Snooker => Self::Snooker(snooker::Game::new(w, h)),
             Selection::Curling => Self::Curling(curling::Game::new(w, h)),
+            Selection::Blocks => Self::Blocks(Box::new(blocks::Game::new(w, h))),
+            Selection::Bowling => Self::Bowling(bowling::Game::new(w, h)),
+            Selection::GoalHockey => Self::GoalHockey(goal_hockey::Game::new(w, h)),
         }
     }
     fn invalidate(&mut self) {
@@ -80,34 +111,49 @@ impl Game {
                 g.foul_penalty = settings.snooker_penalty;
             }
             Self::Curling(g) => g.low_sensitivity = settings.curling_low,
+            Self::GoalHockey(g) => g.configure(settings.hockey_difficulty),
+            Self::Blocks(_) | Self::Bowling(_) => {}
         }
     }
-    fn moving(&self) -> bool {
+    fn needs_tick(&self) -> bool {
         match self {
             Self::Basketball(g) => g.game.phase == basketball::Phase::Flying,
             Self::Snooker(g) => g.moving(),
             Self::Curling(g) => g.moving(),
+            Self::Blocks(g) => g.needs_tick(),
+            Self::Bowling(g) => g.needs_tick(),
+            Self::GoalHockey(g) => g.needs_tick(),
         }
     }
     fn movable_icons(&self) -> Option<Vec<MovableIcon>> {
         match self {
             Self::Basketball(g) => Some(g.game.movable_icons()),
             Self::Snooker(g) => Some(g.movable_icons()),
-            Self::Curling(_) => None,
+            Self::Curling(_) | Self::Blocks(_) | Self::Bowling(_) | Self::GoalHockey(_) => None,
         }
     }
     fn place_icon(&mut self, id: usize, p: Point) -> bool {
         match self {
             Self::Basketball(g) => g.game.place_icon(id, p),
             Self::Snooker(g) => g.place_icon(id, p),
-            Self::Curling(_) => false,
+            Self::Curling(_) | Self::Blocks(_) | Self::Bowling(_) | Self::GoalHockey(_) => false,
         }
     }
     fn restore_icon(&mut self, id: usize, p: Point) {
         match self {
             Self::Basketball(g) => g.game.restore_icon(id, p),
             Self::Snooker(g) => g.restore_icon(id, p),
-            Self::Curling(_) => {}
+            Self::Curling(_) | Self::Blocks(_) | Self::Bowling(_) | Self::GoalHockey(_) => {}
+        }
+    }
+    fn key(&mut self, key: GameKey, down: bool) {
+        if let Self::Blocks(g) = self {
+            g.key(key, down);
+        }
+    }
+    fn focus(&mut self, focused: bool) {
+        if let Self::Blocks(g) = self {
+            g.focus(focused);
         }
     }
     fn relative_aim(&self) -> bool {
@@ -118,6 +164,9 @@ impl Game {
             Self::Basketball(g) => g.game.begin(p),
             Self::Snooker(g) => g.begin(p),
             Self::Curling(g) => g.begin(p),
+            Self::Blocks(g) => g.begin(p),
+            Self::Bowling(g) => g.begin(p),
+            Self::GoalHockey(g) => g.begin(p),
         }
     }
     fn aim(&mut self, p: Point) -> bool {
@@ -129,6 +178,9 @@ impl Game {
             }
             Self::Snooker(g) => g.aim(p),
             Self::Curling(g) => g.aim(p),
+            Self::Blocks(g) => g.aim(p),
+            Self::Bowling(g) => g.aim(p),
+            Self::GoalHockey(g) => g.aim(p),
         }
     }
     fn release(&mut self) {
@@ -136,6 +188,9 @@ impl Game {
             Self::Basketball(g) => g.game.release(),
             Self::Snooker(g) => g.release(),
             Self::Curling(g) => g.release(),
+            Self::Blocks(g) => g.release(),
+            Self::Bowling(g) => g.release(),
+            Self::GoalHockey(g) => g.release(),
         }
     }
     fn cancel(&mut self) -> bool {
@@ -143,6 +198,9 @@ impl Game {
             Self::Basketball(g) => g.game.cancel_aim(),
             Self::Snooker(g) => g.cancel(),
             Self::Curling(g) => g.cancel(),
+            Self::Blocks(g) => g.cancel(),
+            Self::Bowling(g) => g.cancel(),
+            Self::GoalHockey(g) => g.cancel(),
         }
     }
     fn hide(&mut self) {
@@ -150,6 +208,9 @@ impl Game {
             Self::Basketball(g) => g.game.reset(),
             Self::Snooker(g) => g.hide(),
             Self::Curling(g) => g.hide(),
+            Self::Blocks(g) => g.hide(),
+            Self::Bowling(g) => g.hide(),
+            Self::GoalHockey(g) => g.hide(),
         }
     }
     fn restart(&mut self) {
@@ -157,6 +218,9 @@ impl Game {
             Self::Basketball(g) => g.game.restart(),
             Self::Snooker(g) => g.restart(),
             Self::Curling(g) => g.restart(),
+            Self::Blocks(g) => g.restart(),
+            Self::Bowling(g) => g.restart(),
+            Self::GoalHockey(g) => g.restart(),
         }
     }
     fn update(&mut self, dt: f32) {
@@ -164,6 +228,9 @@ impl Game {
             Self::Basketball(g) => g.game.update(dt),
             Self::Snooker(g) => g.update(dt),
             Self::Curling(g) => g.update(dt),
+            Self::Blocks(g) => g.update(dt),
+            Self::Bowling(g) => g.update(dt),
+            Self::GoalHockey(g) => g.update(dt),
         }
     }
     fn resize(&mut self, w: f32, h: f32) {
@@ -171,6 +238,9 @@ impl Game {
             Self::Basketball(g) => g.game.resize(w, h),
             Self::Snooker(g) => g.resize(w, h),
             Self::Curling(g) => g.resize(w, h),
+            Self::Blocks(g) => g.resize(w, h),
+            Self::Bowling(g) => g.resize(w, h),
+            Self::GoalHockey(g) => g.resize(w, h),
         }
     }
     fn dimensions(&self) -> (f32, f32) {
@@ -178,6 +248,9 @@ impl Game {
             Self::Basketball(g) => g.game.dimensions(),
             Self::Snooker(g) => g.dimensions(),
             Self::Curling(g) => g.dimensions(),
+            Self::Blocks(g) => g.dimensions(),
+            Self::Bowling(g) => g.dimensions(),
+            Self::GoalHockey(g) => g.dimensions(),
         }
     }
 }
@@ -239,6 +312,24 @@ impl App {
                 }
                 platform.draw_objects(&g.objects(&self.icons))?;
             }
+            Game::Blocks(g) => {
+                if self.scene_dirty {
+                    platform.set_scene(&g.scenery())?;
+                }
+                platform.draw_objects(&g.objects(&self.icons))?;
+            }
+            Game::Bowling(g) => {
+                if self.scene_dirty {
+                    platform.set_scene(&g.scenery())?;
+                }
+                platform.draw_objects(&g.objects(&self.icons))?;
+            }
+            Game::GoalHockey(g) => {
+                if self.scene_dirty {
+                    platform.set_scene(&g.scenery())?;
+                }
+                platform.draw_objects(&g.objects(&self.icons))?;
+            }
             Game::Curling(g) => {
                 if self.scene_dirty {
                     platform.set_scene(&g.scenery())?;
@@ -272,6 +363,7 @@ pub fn run() -> windows::core::Result<()> {
         placement: None,
     };
     let mut last_tick = Instant::now();
+    let mut ticking = false;
     loop {
         let event = platform.next_event()?;
         let mut redraw = false;
@@ -281,6 +373,7 @@ pub fn run() -> windows::core::Result<()> {
             Event::SelectGame(direction) => {
                 app.hide(&mut platform);
                 app.selection = app.selection.cycle(direction);
+                platform.keyboard_input(app.selection == Selection::Blocks);
                 platform.settings_page(app.selection.settings_page());
                 platform.set_area_inset(if app.selection == Selection::Basketball {
                     16.0
@@ -322,9 +415,18 @@ pub fn run() -> windows::core::Result<()> {
                 app.invalidate();
                 redraw = true;
             }
+            Event::Key(key, down) if app.active && !app.suspended => {
+                app.game.key(key, down);
+                redraw = true;
+            }
+            Event::GameFocus(focused) if app.active && !app.suspended => {
+                app.game.focus(focused);
+                redraw = true;
+            }
             Event::Foreground if app.active && !app.suspended => {
                 if !platform.desktop_available() {
                     app.cancel_placement();
+                    app.game.focus(false);
                     app.game.cancel();
                     platform.release_capture();
                     redraw = true;
@@ -383,6 +485,7 @@ pub fn run() -> windows::core::Result<()> {
             }
             Event::Restart => {
                 app.cancel_placement();
+                app.game.configure(app.configuration);
                 app.game.restart();
                 platform.release_capture();
                 app.invalidate();
@@ -434,11 +537,11 @@ pub fn run() -> windows::core::Result<()> {
                 }
                 platform.release_capture();
             }
-            Event::Tick if app.active && !app.suspended && app.game.moving() => {
+            Event::Tick if app.active && !app.suspended && app.game.needs_tick() => {
                 let now = Instant::now();
                 app.game.update(now.duration_since(last_tick).as_secs_f32());
                 last_tick = now;
-                if !app.game.moving() {
+                if !app.game.needs_tick() {
                     platform.release_capture();
                     app.scene_dirty = true;
                 }
@@ -470,7 +573,12 @@ pub fn run() -> windows::core::Result<()> {
             }
         }
         app.game.configure(app.configuration);
-        platform.animate(app.active && !app.suspended && app.game.moving())?;
+        let next_tick = app.active && !app.suspended && app.game.needs_tick();
+        if next_tick && !ticking {
+            last_tick = Instant::now();
+        }
+        platform.animate(next_tick)?;
+        ticking = next_tick;
         if app.active && !app.suspended {
             if redraw {
                 app.render(&mut platform)?;
@@ -478,6 +586,9 @@ pub fn run() -> windows::core::Result<()> {
             if restack {
                 platform.restore_layers()?;
                 platform.sync_layers();
+                if app.selection == Selection::Blocks && platform.desktop_is_foreground() {
+                    platform.focus_game();
+                }
             }
         }
     }
@@ -502,9 +613,9 @@ mod tests {
             s.aim(Point::new(p.x - 80., p.y));
             s.release();
         }
-        assert!(g.moving());
+        assert!(g.needs_tick());
         g.hide();
-        assert!(!g.moving());
+        assert!(!g.needs_tick());
         assert_eq!(g.dimensions(), (1280., 720.));
     }
     #[test]
@@ -526,6 +637,9 @@ mod tests {
                     s.aim(Point::new(p.x - 60.0, p.y));
                     s.release();
                 }
+                Game::Blocks(s) => s.score = 12,
+                Game::Bowling(s) => s.score = 12,
+                Game::GoalHockey(s) => s.scores = [2, 3],
                 Game::Curling(s) => {
                     s.thrown = 4;
                     s.score = 12;
@@ -533,13 +647,16 @@ mod tests {
             }
             game.restart();
             game.invalidate();
-            assert!(!game.moving());
+            assert_eq!(game.needs_tick(), matches!(game, Game::Blocks(_)));
             match &game {
                 Game::Basketball(s) => assert_eq!(s.game.score, 0),
                 Game::Snooker(s) => {
                     assert_eq!(s.score, 0);
                     assert_eq!(s.balls.iter().filter(|b| b.live).count(), 22);
                 }
+                Game::Blocks(s) => assert_eq!(s.score, 0),
+                Game::Bowling(s) => assert_eq!(s.score, 0),
+                Game::GoalHockey(s) => assert_eq!(s.scores, [0, 0]),
                 Game::Curling(s) => {
                     assert_eq!(s.score, 0);
                     assert_eq!(s.thrown, 0);
@@ -582,11 +699,25 @@ mod tests {
             assert!(game.begin(target));
             game.aim(Point::new(target.x - 80.0, target.y));
             game.release();
-            assert!(game.moving());
+            assert!(game.needs_tick());
             assert!(game.movable_icons().unwrap().is_empty());
         }
         let game = Game::new(Selection::Curling, 1280.0, 720.0);
         assert!(game.movable_icons().is_none());
+    }
+    #[test]
+    fn new_game_hide_resize_and_settings() {
+        for selected in [Selection::Blocks, Selection::Bowling, Selection::GoalHockey] {
+            let mut game = Game::new(selected, 1280.0, 720.0);
+            game.configure(Settings::default());
+            game.hide();
+            game.resize(1280.0, 720.0);
+            assert!(!game.needs_tick());
+            game.resize(1920.0, 1080.0);
+            assert_eq!(game.dimensions(), (1920.0, 1080.0));
+            game.hide();
+            assert!(!game.needs_tick());
+        }
     }
     #[test]
     fn export_snooker_preview() {
@@ -600,5 +731,21 @@ mod tests {
         scene.extend(game.objects(&[]));
         crate::platform::windows::export_scene_preview(&scene, &[]);
         std::fs::copy("target/game-preview.bmp", "target/curling-preview.bmp").unwrap();
+        for selected in [Selection::Blocks, Selection::Bowling, Selection::GoalHockey] {
+            let game = Game::new(selected, 1280.0, 720.0);
+            let (mut scene, objects, name) = match game {
+                Game::Blocks(g) => (g.scenery(), g.objects(&[]), "blocks"),
+                Game::Bowling(g) => (g.scenery(), g.objects(&[]), "bowling"),
+                Game::GoalHockey(g) => (g.scenery(), g.objects(&[]), "goal-hockey"),
+                _ => unreachable!(),
+            };
+            scene.extend(objects);
+            crate::platform::windows::export_scene_preview(&scene, &[]);
+            std::fs::copy(
+                "target/game-preview.bmp",
+                format!("target/{name}-preview.bmp"),
+            )
+            .unwrap();
+        }
     }
 }

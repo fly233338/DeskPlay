@@ -1,0 +1,643 @@
+use crate::shared::{Icon, Point, Primitive, random::Random, settings::Difficulty};
+use std::sync::Arc;
+const STEP: f32 = 1.0 / 240.0;
+fn add(a: Point, b: Point) -> Point {
+    Point::new(a.x + b.x, a.y + b.y)
+}
+fn sub(a: Point, b: Point) -> Point {
+    Point::new(a.x - b.x, a.y - b.y)
+}
+fn mul(a: Point, k: f32) -> Point {
+    Point::new(a.x * k, a.y * k)
+}
+fn dot(a: Point, b: Point) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+fn length(a: Point) -> f32 {
+    a.x.hypot(a.y)
+}
+/// First contact of two moving circles, including initial overlap when approaching.
+fn sweep(p: Point, v: Point, r: f32, limit: f32) -> Option<f32> {
+    let c = dot(p, p) - r * r;
+    let approach = dot(p, v);
+    if c <= 0.0 {
+        return (approach < 0.0).then_some(0.0);
+    }
+    let a = dot(v, v);
+    let disc = approach * approach - a * c;
+    if a < 0.001 || approach >= 0.0 || disc < 0.0 {
+        return None;
+    }
+    let t = (-approach - disc.sqrt()) / a;
+    (t >= 0.0 && t <= limit).then_some(t)
+}
+pub struct Game {
+    width: f32,
+    height: f32,
+    puck: Point,
+    velocity: Point,
+    paddles: [Point; 2],
+    target: Point,
+    dragging: bool,
+    pub scores: [u32; 2],
+    pub played: u32,
+    live: bool,
+    wait: f32,
+    stalled: f32,
+    accumulator: f32,
+    difficulty: Difficulty,
+    pending: Difficulty,
+    rng: Random,
+    ai_target: Point,
+    ai_clock: f32,
+}
+impl Game {
+    pub fn new(width: f32, height: f32) -> Self {
+        // Simulate in attack-axis coordinates; rotate only at the input/render boundary.
+        let (width, height) = (height, width);
+        let mut g = Self {
+            width,
+            height,
+            puck: Point::default(),
+            velocity: Point::default(),
+            paddles: [Point::default(); 2],
+            target: Point::default(),
+            dragging: false,
+            scores: [0; 2],
+            played: 0,
+            live: false,
+            wait: 0.0,
+            stalled: 0.0,
+            accumulator: 0.0,
+            difficulty: Difficulty::Normal,
+            pending: Difficulty::Normal,
+            rng: Random::fresh(),
+            ai_target: Point::default(),
+            ai_clock: 0.0,
+        };
+        g.serve();
+        g
+    }
+    fn scale(&self) -> f32 {
+        (self.height / 720.0)
+            .min(self.width / 700.0)
+            .clamp(0.2, 1.5)
+    }
+    fn area(&self) -> (f32, f32, f32, f32) {
+        let s = self.scale();
+        (
+            self.width * 0.5 - 240.0 * s,
+            self.width * 0.5 + 240.0 * s,
+            72.0 * s,
+            self.height - 35.0 * s,
+        )
+    }
+    fn radii(&self) -> (f32, f32) {
+        (12.0 * self.scale(), 26.0 * self.scale())
+    }
+    fn goal(&self) -> (f32, f32) {
+        (
+            self.width * 0.5 - 68.0 * self.scale(),
+            self.width * 0.5 + 68.0 * self.scale(),
+        )
+    }
+    fn serve(&mut self) {
+        let (_, _, top, bottom) = self.area();
+        let s = self.scale();
+        self.paddles = [
+            Point::new(self.width * 0.5, bottom - 65.0 * s),
+            Point::new(self.width * 0.5, top + 65.0 * s),
+        ];
+        self.puck = Point::new(
+            self.width * 0.5,
+            if self.played.is_multiple_of(2) {
+                bottom - 200.0 * s
+            } else {
+                top + 200.0 * s
+            },
+        );
+        self.velocity = Point::default();
+        self.target = self.paddles[0];
+        self.ai_target = self.paddles[1];
+        self.dragging = false;
+        self.live = false;
+        self.wait = 0.0;
+        self.stalled = 0.0;
+        self.accumulator = 0.0;
+        self.ai_clock = 0.0;
+        self.difficulty = self.pending;
+    }
+    pub fn configure(&mut self, difficulty: Difficulty) {
+        self.pending = difficulty;
+        if !self.live && self.wait == 0.0 {
+            self.difficulty = difficulty;
+        }
+    }
+    pub fn begin(&mut self, p: Point) -> bool {
+        let p = self.screen_to_field(p);
+        if self.played >= 10 || p.distance(self.paddles[0]) > self.radii().1 + 8.0 {
+            return false;
+        }
+        self.dragging = true;
+        self.target = self.clamp_paddle(p, 0);
+        true
+    }
+    pub fn aim(&mut self, p: Point) -> bool {
+        let p = self.screen_to_field(p);
+        if !self.dragging {
+            return false;
+        }
+        self.target = self.clamp_paddle(p, 0);
+        true
+    }
+    pub fn release(&mut self) {
+        self.dragging = false;
+        self.target = self.paddles[0];
+    }
+    pub fn cancel(&mut self) -> bool {
+        let was = self.dragging;
+        self.release();
+        was
+    }
+    pub fn hide(&mut self) {
+        if self.played < 10 {
+            self.serve();
+        } else {
+            self.cancel();
+        }
+    }
+    pub fn needs_tick(&self) -> bool {
+        self.played < 10 && (self.live || self.dragging || !self.played.is_multiple_of(2))
+    }
+    fn clamp_paddle(&self, p: Point, side: usize) -> Point {
+        let (l, r, t, b) = self.area();
+        let radius = self.radii().1;
+        let mid = (t + b) * 0.5;
+        Point::new(
+            p.x.clamp(l + radius, r - radius),
+            if side == 0 {
+                p.y.clamp(mid + radius, b - radius)
+            } else {
+                p.y.clamp(t + radius, mid - radius)
+            },
+        )
+    }
+    fn ai(&mut self) {
+        let s = self.scale();
+        let (_, _, top, bottom) = self.area();
+        let mid = (top + bottom) * 0.5;
+        let (delay, predict, error) = match self.difficulty {
+            Difficulty::Easy => (0.24, 0.12, 50.0),
+            Difficulty::Normal => (0.14, 0.25, 26.0),
+            Difficulty::Hard => (0.075, 0.40, 10.0),
+        };
+        self.ai_clock -= STEP;
+        if self.ai_clock > 0.0 {
+            return;
+        }
+        self.ai_clock = delay;
+        let noise = self.rng.signed() * error * s;
+        let mut target = Point::new(self.width * 0.5 + noise, top + 75.0 * s);
+        if !self.live && !self.played.is_multiple_of(2) {
+            if self.wait >= 0.55 {
+                target = Point::new(self.puck.x + noise * 0.3, self.puck.y + 45.0 * s);
+            }
+        } else if self.puck.y < mid + 50.0 * s {
+            let predicted = add(self.puck, mul(self.velocity, predict));
+            target = Point::new(predicted.x + noise, predicted.y - 8.0 * s);
+            if self.velocity.y >= 0.0 || length(self.velocity) < 80.0 * s {
+                target = Point::new(self.puck.x + noise * 0.4, self.puck.y + 35.0 * s);
+            }
+        } else if self.velocity.y < 0.0 {
+            target.x = self.puck.x + self.velocity.x * predict + noise;
+        }
+        self.ai_target = self.clamp_paddle(target, 1);
+    }
+    fn paddle_velocity(&self, side: usize, target: Point) -> Point {
+        let delta = sub(target, self.paddles[side]);
+        let speed = if side == 0 {
+            1400.0
+        } else {
+            match self.difficulty {
+                Difficulty::Easy => 650.0,
+                Difficulty::Normal => 900.0,
+                Difficulty::Hard => 1200.0,
+            }
+        } * self.scale();
+        let d = length(delta);
+        if d < 0.001 {
+            Point::default()
+        } else {
+            mul(delta, (speed.min(d / STEP)) / d)
+        }
+    }
+    fn physics(&mut self, pv: [Point; 2]) -> Option<usize> {
+        let (l, r, t, b) = self.area();
+        let (pr, mr) = self.radii();
+        let (gl, gr) = self.goal();
+        let mut remain = STEP;
+        // Advance to the earliest contact, then sweep the remainder with reflected velocity.
+        for _ in 0..12 {
+            if remain <= 0.000001 {
+                break;
+            }
+            let mut hit = remain;
+            let mut normal = Point::default();
+            let mut surface = Point::default();
+            let mut contact = false;
+            let mut goal = None;
+            let mut plane = |time: f32, n: Point, score: Option<usize>| {
+                if time >= 0.0 && time <= hit {
+                    hit = time;
+                    normal = n;
+                    surface = Point::default();
+                    contact = score.is_none();
+                    goal = score;
+                }
+            };
+            if self.velocity.x < 0.0 {
+                plane(
+                    (l + pr - self.puck.x) / self.velocity.x,
+                    Point::new(1.0, 0.0),
+                    None,
+                );
+            }
+            if self.velocity.x > 0.0 {
+                plane(
+                    (r - pr - self.puck.x) / self.velocity.x,
+                    Point::new(-1.0, 0.0),
+                    None,
+                );
+            }
+            for (edge, ny, scorer) in [(t, 1.0, 0), (b, -1.0, 1)] {
+                if self.velocity.y * ny >= 0.0 {
+                    continue;
+                }
+                let time = (edge + ny * pr - self.puck.y) / self.velocity.y;
+                let x = self.puck.x + self.velocity.x * time;
+                if x <= gl || x >= gr {
+                    plane(time, Point::new(0.0, ny), None);
+                }
+                let crossing = (edge - ny * pr - self.puck.y) / self.velocity.y;
+                let cross_x = self.puck.x + self.velocity.x * crossing;
+                if cross_x > gl && cross_x < gr {
+                    plane(crossing, Point::default(), Some(scorer));
+                }
+            }
+            for (center, v, radius, is_paddle) in self
+                .paddles
+                .iter()
+                .zip(pv)
+                .map(|(&p, v)| (p, v, mr, true))
+                .chain(
+                    [
+                        Point::new(gl, t),
+                        Point::new(gr, t),
+                        Point::new(gl, b),
+                        Point::new(gr, b),
+                    ]
+                    .into_iter()
+                    .map(|p| (p, Point::default(), 3.0 * self.scale(), false)),
+                )
+            {
+                if let Some(time) = sweep(
+                    sub(self.puck, center),
+                    sub(self.velocity, v),
+                    pr + radius,
+                    hit,
+                ) {
+                    if !self.live
+                        && is_paddle
+                        && ((self.played.is_multiple_of(2) && center == self.paddles[1])
+                            || (!self.played.is_multiple_of(2) && center == self.paddles[0]))
+                    {
+                        continue;
+                    }
+                    let delta = sub(
+                        add(self.puck, mul(self.velocity, time)),
+                        add(center, mul(v, time)),
+                    );
+                    let d = length(delta).max(0.001);
+                    hit = time;
+                    normal = mul(delta, 1.0 / d);
+                    surface = v;
+                    contact = true;
+                    goal = None;
+                }
+            }
+            self.puck = add(self.puck, mul(self.velocity, hit));
+            for (p, v) in self.paddles.iter_mut().zip(pv) {
+                *p = add(*p, mul(v, hit));
+            }
+            remain -= hit;
+            if goal.is_some() {
+                return goal;
+            }
+            if !contact {
+                break;
+            }
+            let relative = sub(self.velocity, surface);
+            let approach = dot(relative, normal);
+            if approach < 0.0 {
+                self.velocity = sub(
+                    self.velocity,
+                    mul(
+                        normal,
+                        (if length(surface) > 0.0 { 2.10 } else { 1.92 }) * approach,
+                    ),
+                );
+                if length(surface) > 0.0 {
+                    self.live = true;
+                }
+            }
+            self.puck = add(self.puck, mul(normal, 0.02));
+            let speed = length(self.velocity);
+            let cap = 2200.0 * self.scale();
+            if speed > cap {
+                self.velocity = mul(self.velocity, cap / speed);
+            }
+        }
+        None
+    }
+    pub fn update(&mut self, dt: f32) {
+        if self.played >= 10 {
+            return;
+        }
+        self.accumulator += dt.clamp(0.0, 0.05);
+        while self.accumulator >= STEP {
+            self.accumulator -= STEP;
+            self.wait += STEP;
+            self.ai();
+            let pv = [
+                self.paddle_velocity(0, self.target),
+                self.paddle_velocity(1, self.ai_target),
+            ];
+            if let Some(scorer) = self.physics(pv) {
+                self.scores[scorer] += 1;
+                self.played += 1;
+                if self.played < 10 {
+                    self.serve();
+                } else {
+                    self.velocity = Point::default();
+                    self.dragging = false;
+                    self.live = false;
+                }
+                break;
+            }
+            self.velocity = mul(self.velocity, 1.0 - 0.012 * STEP);
+            if self.live {
+                if length(self.velocity) < 18.0 * self.scale() {
+                    self.stalled += STEP;
+                } else {
+                    self.stalled = 0.0;
+                }
+                if self.stalled > 3.0 {
+                    self.serve();
+                    break;
+                }
+            }
+        }
+    }
+    pub fn restart(&mut self) {
+        let difficulty = self.pending;
+        *self = Self::new(self.height, self.width);
+        self.pending = difficulty;
+        self.serve();
+    }
+    pub fn resize(&mut self, w: f32, h: f32) {
+        if self.dimensions() != (w, h) {
+            self.width = h;
+            self.height = w;
+            self.restart();
+        }
+    }
+    pub fn dimensions(&self) -> (f32, f32) {
+        (self.height, self.width)
+    }
+    fn screen_to_field(&self, p: Point) -> Point {
+        Point::new(p.y, self.height - p.x)
+    }
+    fn to_screen(&self, p: Point) -> Point {
+        Point::new(self.height - p.y, p.x)
+    }
+    fn orient(&self, items: &mut [Primitive]) {
+        for item in items {
+            match item {
+                Primitive::Circle { center, .. } => *center = self.to_screen(*center),
+                Primitive::Line { from, to, .. } => {
+                    *from = self.to_screen(*from);
+                    *to = self.to_screen(*to);
+                }
+                Primitive::Image { at, size, .. } => {
+                    let center =
+                        self.to_screen(Point::new(at.x + size.x * 0.5, at.y + size.y * 0.5));
+                    *at = Point::new(center.x - size.x * 0.5, center.y - size.y * 0.5);
+                }
+                _ => {}
+            }
+        }
+    }
+    pub fn scenery(&self) -> Vec<Primitive> {
+        let (_, _, t, b) = self.area();
+        let (gl, gr) = self.goal();
+        let mut out = vec![];
+        // Goals are gameplay objects. The pitch has no border, fill or center line.
+        for y in [t, b] {
+            for x in [gl, gr] {
+                out.push(Primitive::Circle {
+                    center: Point::new(x, y),
+                    radius: 3.0 * self.scale(),
+                    color: 0xffd4d9df,
+                    width: 0.0,
+                });
+            }
+            let back = y + if y == t { -18.0 } else { 18.0 } * self.scale();
+            out.push(Primitive::Line {
+                from: Point::new(gl, back),
+                to: Point::new(gr, back),
+                color: 0xffaab3bd,
+                width: 2.0,
+            });
+        }
+        self.orient(&mut out);
+        out
+    }
+    pub fn objects(&self, icons: &[Arc<Icon>]) -> Vec<Primitive> {
+        let (pr, mr) = self.radii();
+        let mut out = vec![];
+        for (i, p) in self.paddles.iter().enumerate() {
+            out.push(Primitive::Circle {
+                center: *p,
+                radius: mr,
+                color: if i == 0 { 0xff73a9e8 } else { 0xffe78e82 },
+                width: 0.0,
+            });
+            out.push(Primitive::Circle {
+                center: *p,
+                radius: mr * 0.65,
+                color: 0xffd8dce2,
+                width: 2.0,
+            });
+        }
+        out.push(Primitive::Circle {
+            center: self.puck,
+            radius: pr,
+            color: 0xffe4e6e9,
+            width: 0.0,
+        });
+        if let Some(image) = icons.first() {
+            out.push(Primitive::Image {
+                at: Point::new(self.puck.x - pr, self.puck.y - pr),
+                size: Point::new(pr * 2.0, pr * 2.0),
+                image: image.clone(),
+            });
+        }
+        self.orient(&mut out);
+        let status = if self.played >= 10 {
+            if self.scores[0] > self.scores[1] {
+                "You win - R: restart"
+            } else if self.scores[0] < self.scores[1] {
+                "Computer wins - R: restart"
+            } else {
+                "Draw - R: restart"
+            }
+        } else if !self.live {
+            if self.played.is_multiple_of(2) {
+                "Your serve"
+            } else {
+                "Computer serve"
+            }
+        } else {
+            "Rally"
+        };
+        out.push(Primitive::Text {
+            at: Point::new(18.0, 14.0),
+            text: format!(
+                "You {} : {} Computer   Ball {} / 10   {}",
+                self.scores[0],
+                self.scores[1],
+                (self.played + 1).min(10),
+                status
+            ),
+            size: 16.0,
+        });
+        out.push(Primitive::Text {
+            at: Point::new(18.0, 40.0),
+            text: "Drag the blue paddle. Strike right, defend left. Esc: desktop".into(),
+            size: 14.0,
+        });
+        out
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ai_serves_and_fast_puck_hits_paddle_and_post() {
+        let mut g = Game::new(1280.0, 720.0);
+        g.played = 1;
+        g.serve();
+        for _ in 0..120 {
+            g.update(1.0 / 120.0);
+        }
+        assert!(g.live);
+        assert!(length(g.velocity) > 0.0);
+        g.serve();
+        g.live = true;
+        g.puck = Point::new(g.paddles[1].x, g.paddles[1].y + 50.0);
+        g.velocity = Point::new(0.0, -10000.0);
+        assert_eq!(g.physics([Point::default(); 2]), None);
+        assert!(g.velocity.y > 0.0);
+        let (gl, _) = g.goal();
+        let (_, _, top, _) = g.area();
+        g.puck = Point::new(gl, top + 30.0);
+        g.velocity = Point::new(0.0, -10000.0);
+        assert_eq!(g.physics([Point::default(); 2]), None);
+        assert!(g.velocity.y > 0.0);
+        assert_eq!(g.played, 1);
+    }
+    #[test]
+    fn horizontal_layout_pointer_mapping_and_resize() {
+        let mut g = Game::new(1600.0, 900.0);
+        assert_eq!(g.dimensions(), (1600.0, 900.0));
+        let player = g.to_screen(g.paddles[0]);
+        let opponent = g.to_screen(g.paddles[1]);
+        assert!(player.x < 800.0 && opponent.x > 800.0);
+        assert!((player.y - opponent.y).abs() < 0.01);
+        assert!(g.begin(player));
+        g.aim(Point::new(650.0, 450.0));
+        let before = g.to_screen(g.paddles[0]);
+        g.update(STEP);
+        assert!(g.to_screen(g.paddles[0]).x > before.x);
+        g.resize(1920.0, 1080.0);
+        assert_eq!(g.dimensions(), (1920.0, 1080.0));
+        assert_eq!(g.scenery().len(), 6); // only two goals, no pitch lines
+    }
+    #[test]
+    fn swept_contacts() {
+        let t = sweep(
+            Point::new(-100.0, 0.0),
+            Point::new(10000.0, 0.0),
+            20.0,
+            0.02,
+        )
+        .unwrap();
+        assert!((t - 0.008).abs() < 0.00001);
+        assert!(
+            sweep(
+                Point::new(-100.0, 30.0),
+                Point::new(10000.0, 0.0),
+                20.0,
+                0.02
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn ten_goals_alternate_and_draw() {
+        let mut g = Game::new(1280.0, 720.0);
+        for n in 0..10 {
+            assert_eq!(g.played, n);
+            let (_, _, t, b) = g.area();
+            g.live = true;
+            g.puck = Point::new(g.width * 0.5, if n % 2 == 0 { t + 2.0 } else { b - 2.0 });
+            g.velocity = Point::new(0.0, if n % 2 == 0 { -1200.0 } else { 1200.0 });
+            g.update(0.05);
+        }
+        assert_eq!(g.scores, [5, 5]);
+        assert!(!g.needs_tick());
+    }
+    #[test]
+    fn rollback_difficulty_and_stall() {
+        let mut g = Game::new(1280.0, 720.0);
+        g.live = true;
+        g.configure(Difficulty::Hard);
+        assert_eq!(g.difficulty, Difficulty::Normal);
+        g.hide();
+        assert_eq!(g.difficulty, Difficulty::Hard);
+        assert_eq!(g.played, 0);
+        g.live = true;
+        g.puck = Point::new(g.width * 0.5, g.height * 0.75);
+        for _ in 0..65 {
+            g.update(0.05);
+        }
+        assert!(!g.live);
+        assert_eq!(g.played, 0);
+    }
+    #[test]
+    fn seeded_ai_and_speed_limit() {
+        let mut a = Game::new(1280.0, 720.0);
+        let mut b = Game::new(1280.0, 720.0);
+        a.rng = Random::new(42);
+        b.rng = Random::new(42);
+        a.live = true;
+        b.live = true;
+        for _ in 0..60 {
+            let old = a.paddles[1];
+            a.update(STEP);
+            b.update(STEP);
+            assert_eq!(a.paddles, b.paddles);
+            assert!(old.distance(a.paddles[1]) <= 900.0 * a.scale() * STEP + 0.01);
+        }
+    }
+}

@@ -15,7 +15,7 @@ mod tests;
 mod tray;
 
 use crate::shared::settings::{Settings, SettingsPage, Shortcut};
-use crate::shared::{Dot, Icon, Point, Primitive};
+use crate::shared::{Dot, GameKey, Icon, Point, Primitive};
 use renderer::Surface;
 use settings_window::SettingsWindow;
 use std::{cell::RefCell, collections::VecDeque, sync::mpsc};
@@ -58,6 +58,8 @@ pub enum Event {
     DoubleDown(Point),
     Move(Point),
     Up(Point),
+    Key(GameKey, bool),
+    GameFocus(bool),
     Cancel,
     Tick,
     Foreground,
@@ -77,6 +79,8 @@ enum NativeEvent {
     Hide,
     Mouse(u32, POINT),
     RawMotion(input::Motion),
+    Key(GameKey, bool),
+    GameFocus(bool),
     Cancel,
     Tick,
     Foreground,
@@ -94,6 +98,7 @@ enum NativeEvent {
 }
 
 thread_local! {
+    static GAME_KEYS: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     // Callbacks only enqueue data; no application borrow crosses a reentrant Win32 call.
     static EVENTS: RefCell<VecDeque<NativeEvent>> = const { RefCell::new(VecDeque::new()) };
     static SETTINGS: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
@@ -242,6 +247,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             enqueue(NativeEvent::Mouse(message, point));
         }
         WM_RBUTTONDOWN | WM_CAPTURECHANGED | WM_CANCELMODE => enqueue(NativeEvent::Cancel),
+        WM_SETFOCUS | WM_KILLFOCUS if is_layer && GAME_KEYS.with(|v| v.get()) => {
+            enqueue(NativeEvent::GameFocus(message == WM_SETFOCUS))
+        }
+        WM_KEYDOWN | WM_KEYUP
+            if is_layer && GAME_KEYS.with(|v| v.get()) && matches!(wp.0, 32 | 37..=40) =>
+        {
+            if message == WM_KEYDOWN && lp.0 & (1 << 30) != 0 {
+                return LRESULT(0);
+            }
+            let key = match wp.0 {
+                37 => GameKey::Left,
+                38 => GameKey::Up,
+                39 => GameKey::Right,
+                40 => GameKey::Down,
+                _ => GameKey::Space,
+            };
+            enqueue(NativeEvent::Key(key, message == WM_KEYDOWN));
+            return LRESULT(0);
+        }
         WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => enqueue(NativeEvent::Hide),
         WM_KEYDOWN if wp.0 == b'R' as usize => enqueue(NativeEvent::Restart),
         WM_TIMER if wp.0 == 2 => {
@@ -934,6 +958,16 @@ impl Platform {
         self.actor_surface.actor(icon);
         self.actor_uploaded = false;
     }
+    pub fn keyboard_input(&self, enabled: bool) {
+        GAME_KEYS.with(|v| v.set(enabled));
+    }
+    pub fn focus_game(&self) {
+        // SAFETY: actor is a live window owned by this UI thread.
+        unsafe {
+            let _ = SetForegroundWindow(self.actor.0);
+            let _ = SetFocus(Some(self.actor.0));
+        }
+    }
     pub fn capture(&self) {
         unsafe {
             SetCapture(self.actor.0);
@@ -1271,6 +1305,8 @@ impl Platform {
                 NativeEvent::Command(_) => continue,
                 NativeEvent::Suspend(value) => Event::Suspend(value),
                 NativeEvent::Restart => Event::Restart,
+                NativeEvent::Key(key, down) => Event::Key(key, down),
+                NativeEvent::GameFocus(focused) => Event::GameFocus(focused),
                 NativeEvent::Cancel => Event::Cancel,
                 NativeEvent::Tick => Event::Tick,
                 NativeEvent::Foreground => Event::Foreground,

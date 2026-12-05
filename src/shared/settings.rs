@@ -1,3 +1,26 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Difficulty {
+    Easy,
+    #[default]
+    Normal,
+    Hard,
+}
+impl Difficulty {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Easy => "Easy",
+            Self::Normal => "Normal",
+            Self::Hard => "Hard",
+        }
+    }
+    fn cycle(self) -> Self {
+        match self {
+            Self::Easy => Self::Normal,
+            Self::Normal => Self::Hard,
+            Self::Hard => Self::Easy,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     pub modifiers: u32,
@@ -34,6 +57,7 @@ pub struct Settings {
     pub snooker_trajectory: bool,
     pub snooker_penalty: bool,
     pub curling_low: bool,
+    pub hockey_difficulty: Difficulty,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -47,13 +71,14 @@ impl Default for Settings {
             snooker_trajectory: true,
             snooker_penalty: false,
             curling_low: true,
+            hockey_difficulty: Difficulty::Normal,
         }
     }
 }
 impl Settings {
     pub fn encode(self) -> String {
         format!(
-            "modifiers={}\nkey={}\nsource={}\ntrajectory={}\nsnooker_trajectory={}\nsnooker_penalty={}\ncurling_low={}\n",
+            "modifiers={}\nkey={}\nsource={}\ntrajectory={}\nsnooker_trajectory={}\nsnooker_penalty={}\ncurling_low={}\nhockey_difficulty={}\n",
             self.shortcut.modifiers,
             self.shortcut.key,
             if self.basketball {
@@ -64,7 +89,8 @@ impl Settings {
             self.trajectory,
             self.snooker_trajectory,
             self.snooker_penalty,
-            self.curling_low
+            self.curling_low,
+            self.hockey_difficulty.label()
         )
     }
     pub fn parse(text: &str) -> Option<Self> {
@@ -85,6 +111,14 @@ impl Settings {
                 "snooker_trajectory" => value.snooker_trajectory = field.trim().parse().ok()?,
                 "snooker_penalty" => value.snooker_penalty = field.trim().parse().ok()?,
                 "curling_low" => value.curling_low = field.trim().parse().ok()?,
+                "hockey_difficulty" => {
+                    value.hockey_difficulty = match field.trim() {
+                        "Easy" => Difficulty::Easy,
+                        "Normal" => Difficulty::Normal,
+                        "Hard" => Difficulty::Hard,
+                        _ => return None,
+                    }
+                }
                 _ => return None,
             }
         }
@@ -99,6 +133,7 @@ pub enum SettingOption {
     SnookerAim,
     SnookerPenalty,
     CurlingSensitivity,
+    HockeyDifficulty,
 }
 impl SettingOption {
     pub fn label(self) -> &'static str {
@@ -107,19 +142,24 @@ impl SettingOption {
             Self::BasketballAim | Self::SnookerAim => "Aim line",
             Self::SnookerPenalty => "Foul penalty",
             Self::CurlingSensitivity => "Sensitivity",
+            Self::HockeyDifficulty => "Difficulty",
         }
     }
-    fn field(self, settings: &mut Settings) -> &mut bool {
-        match self {
+    fn field(self, settings: &mut Settings) -> Option<&mut bool> {
+        Some(match self {
             Self::BasketballObject => &mut settings.basketball,
             Self::BasketballAim => &mut settings.trajectory,
             Self::SnookerAim => &mut settings.snooker_trajectory,
             Self::SnookerPenalty => &mut settings.snooker_penalty,
             Self::CurlingSensitivity => &mut settings.curling_low,
-        }
+            Self::HockeyDifficulty => return None,
+        })
     }
     pub fn value(self, mut settings: Settings) -> &'static str {
-        let enabled = *self.field(&mut settings);
+        if let Self::HockeyDifficulty = self {
+            return settings.hockey_difficulty.label();
+        }
+        let enabled = *self.field(&mut settings).unwrap();
         match self {
             Self::BasketballObject => {
                 if enabled {
@@ -145,11 +185,18 @@ impl SettingOption {
         }
     }
     pub fn toggle(self, settings: &mut Settings) {
-        let value = self.field(settings);
-        *value = !*value;
+        if let Some(value) = self.field(settings) {
+            *value = !*value;
+        } else {
+            settings.hockey_difficulty = settings.hockey_difficulty.cycle();
+        }
     }
     pub fn reset(self, settings: &mut Settings) {
-        *self.field(settings) = *self.field(&mut Settings::default());
+        if let Some(value) = self.field(settings) {
+            *value = *self.field(&mut Settings::default()).unwrap();
+        } else {
+            settings.hockey_difficulty = Difficulty::Normal;
+        }
     }
 }
 #[derive(Clone, Copy)]
@@ -186,6 +233,21 @@ mod tests {
         ] {
             assert!(Settings::parse(text).is_none());
         }
+    }
+    #[test]
+    fn difficulty_cycle_persistence_and_scoped_reset() {
+        let mut settings = Settings::default();
+        for expected in [Difficulty::Hard, Difficulty::Easy, Difficulty::Normal] {
+            SettingOption::HockeyDifficulty.toggle(&mut settings);
+            assert_eq!(settings.hockey_difficulty, expected);
+            assert_eq!(Settings::parse(&settings.encode()), Some(settings));
+        }
+        settings.hockey_difficulty = Difficulty::Hard;
+        SettingOption::CurlingSensitivity.reset(&mut settings);
+        assert_eq!(settings.hockey_difficulty, Difficulty::Hard);
+        SettingOption::HockeyDifficulty.reset(&mut settings);
+        assert_eq!(settings.hockey_difficulty, Difficulty::Normal);
+        assert!(Settings::parse("hockey_difficulty=Impossible").is_none());
     }
     #[test]
     fn existing_values_and_scoped_defaults() {
