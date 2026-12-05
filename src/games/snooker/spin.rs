@@ -25,27 +25,36 @@ impl Spin {
         self.surface = velocity;
     }
     pub fn travel(&mut self, ball: &mut Ball, dt: f32) {
-        if !ball.live {
+        if !ball.live || dt <= 0.0 {
             return;
         }
-        ball.p.x += ball.v.x * dt;
-        ball.p.y += ball.v.y * dt;
         let slip = Point::new(ball.v.x - self.surface.x, ball.v.y - self.surface.y);
         let relative = speed(slip);
+        let mut remaining = dt;
         if relative > 0.01 {
-            let amount = (250.0 * dt).min(relative / 3.5);
-            let dx = slip.x / relative * amount;
-            let dy = slip.y / relative * amount;
-            ball.v.x -= dx;
-            ball.v.y -= dy;
-            self.surface.x += 2.5 * dx;
-            self.surface.y += 2.5 * dy;
-        } else {
+            // u = v - r*omega; du/dt = -(1 + 5/2)*a for a solid sphere.
+            let slide = remaining.min(relative / (3.5 * 250.0));
+            let acceleration = Point::new(250.0 * slip.x / relative, 250.0 * slip.y / relative);
+            ball.p.x += ball.v.x * slide - 0.5 * acceleration.x * slide * slide;
+            ball.p.y += ball.v.y * slide - 0.5 * acceleration.y * slide * slide;
+            ball.v.x -= acceleration.x * slide;
+            ball.v.y -= acceleration.y * slide;
+            self.surface.x += 2.5 * acceleration.x * slide;
+            self.surface.y += 2.5 * acceleration.y * slide;
+            remaining -= slide;
+        }
+        if remaining > 0.0 {
+            // Consume the rest of the step as rolling, stopping at the exact stop time.
+            // Moving first and applying drag afterwards overran both transitions.
             let v = speed(ball.v);
-            let next = (v - super::FRICTION * dt).max(0.0);
+            let rolling = remaining.min(v / super::FRICTION);
             if v > 0.0 {
-                ball.v.x *= next / v;
-                ball.v.y *= next / v;
+                let distance = v * rolling - 0.5 * super::FRICTION * rolling * rolling;
+                ball.p.x += ball.v.x / v * distance;
+                ball.p.y += ball.v.y / v * distance;
+                let factor = (v - super::FRICTION * rolling).max(0.0) / v;
+                ball.v.x *= factor;
+                ball.v.y *= factor;
             }
             self.surface = ball.v;
         }
@@ -54,6 +63,31 @@ impl Spin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn centre_hit_transition_is_step_independent_and_stun_is_nearly_tangent() {
+        use super::super::super::table_physics::collide;
+        let mut coarse = Ball::new(Point::default());
+        coarse.v = Point::new(600.0, 0.0);
+        let mut fine = coarse.clone();
+        let mut a = Spin::launch(coarse.v, 0.0);
+        let mut b = a;
+        a.travel(&mut coarse, 0.9);
+        for _ in 0..216 {
+            b.travel(&mut fine, 1.0 / 240.0);
+        }
+        assert!(coarse.p.distance(fine.p) < 0.02 && coarse.v.distance(fine.v) < 0.02);
+        assert_eq!(fine.p.y, 0.0);
+        assert!(b.surface.x > 0.0); // Centre-tip launch naturally develops forward roll.
+        for restitution in [1.0, 0.96] {
+            let mut cue = Ball::new(Point::default());
+            cue.v = Point::new(600.0, 0.0);
+            let mut pair = [cue, Ball::new(Point::new(14.0, 14.0))];
+            assert_eq!(collide(&mut pair, 10.0, restitution).len(), 1);
+            let cosine = (pair[0].v.x * pair[1].v.x + pair[0].v.y * pair[1].v.y)
+                / (speed(pair[0].v) * speed(pair[1].v));
+            assert!(cosine.abs() < 0.021); // Exactly 90 degrees for elastic no-spin impact.
+        }
+    }
     #[test]
     fn retained_spin_follows_or_draws_after_contact_without_adding_energy() {
         for height in [-1.0, 1.0] {

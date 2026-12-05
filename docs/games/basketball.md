@@ -8,17 +8,14 @@ See [desktop controls](../desktop_controls.md) for the tray, settings and curren
   right-click cancels aiming, Esc hides, and R clears the score and starts a new ball.
 - The hoop and launch point randomize after every completed throw, within a reachable region. Two 32 DIP desktop icons
   represent its colliders, with 120 DIP center spacing and an 88 DIP clear opening.
-  The ball diameter stays 48 DIP. Four 24 DIP icons form the 24 by 96 DIP backboard collider; no net is drawn.
+  The ball diameter stays 48 DIP. Five 32 DIP icons form the 32 by 160 DIP backboard collider, whose bottom is 12 DIP above the rim icons; no net is drawn.
   Real desktop items never participate in collisions.
 - Gravity, drag gain and maximum speed retain the prototype values: 800 DIP/s², 5 and
   900 DIP/s. Simulation uses 120 Hz steps and subdivides fast displacements to avoid tunneling.
 - Left/right/bottom boundaries rebound with damping; the ground reduces horizontal speed.
   The top is open: balls can leave and re-enter the view. Painting is clipped to the selected
   work area so it does not spill onto an adjoining monitor. The taskbar is excluded.
-- Each completed shot gets a new origin to the right of the hoop. The near bound is 180 DIP
-  beyond the right rim; the far bound uses up to 85% of maximum theoretical flat range. Screen
-  width limits this further, reserving 180 DIP of pull space plus the ball radius and edge margin. Origins extend up to 240 DIP above the rim but only
-  64 DIP below, with smaller ranges on smaller work areas. Aiming cancellation keeps the origin.
+- Each completed shot gets a new origin to the right of the hoop, starting at a 420 DIP horizontal separation and randomizing farther outward. Narrow work areas reduce the minimum only when necessary. Height varies both above and below the hoop by up to 280 DIP; the projectile reach envelope restricts distance/height combinations so they remain reachable. Pull space and screen margins remain reserved. Aiming cancellation keeps the origin.
 - A downward crossing through the radius-adjusted opening scores two points once per shot.
   Board/rim bounces can precede a score. Score and a short +2 appear beside the hoop.
 - Scored shots reset after one second; misses reset after settling on the ground or six seconds.

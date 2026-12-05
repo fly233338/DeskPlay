@@ -273,7 +273,10 @@ impl Game {
     fn level(&mut self) {
         let s = self.scale();
         let floor = self.height - 40.0 * s;
-        self.anchor = Point::new(self.width * 0.16, floor - 95.0 * s);
+        self.anchor = Point::new(
+            self.width * 0.16,
+            floor - (150.0 + self.rng.signed() * 60.0) * s,
+        );
         self.bodies = vec![Body::new(
             Kind::Ground,
             Point::new(self.width / 2.0, floor + 50.0 * s),
@@ -282,8 +285,8 @@ impl Game {
         let template = self.rng.next() % 4;
         let rows = 2 + (self.rng.next() % 3) as usize;
         // Keep launch range bounded even on ultrawide desktops.
-        let x =
-            (self.anchor.x + (430.0 + self.rng.signed() * 90.0) * s).min(self.width - 150.0 * s);
+        let x = (self.anchor.x + (560.0 + (self.rng.signed() + 1.0) * 90.0) * s)
+            .min(self.width - 150.0 * s);
         let mut block = |dx: f32, y: f32, w: f32, h: f32| {
             self.bodies.push(Body::new(
                 Kind::Block,
@@ -339,6 +342,17 @@ impl Game {
             self.bodies.push(Body::new(
                 Kind::Pig,
                 Point::new(x, floor - 12.0 * s),
+                Point::new(12.0 * s, 12.0 * s),
+            ));
+        }
+        let count = 3 + (self.rng.next() % 3) as usize;
+        for dx in [-100.0, 100.0, -134.0, 134.0] {
+            if self.pigs() >= count {
+                break;
+            }
+            self.bodies.push(Body::new(
+                Kind::Pig,
+                Point::new(x + dx * s, floor - 12.0 * s),
                 Point::new(12.0 * s, 12.0 * s),
             ));
         }
@@ -411,7 +425,7 @@ impl Game {
         true
     }
     fn launch(&self) -> Point {
-        mul(sub(self.anchor, self.drag.unwrap_or(self.anchor)), 6.5)
+        mul(sub(self.anchor, self.drag.unwrap_or(self.anchor)), 7.5)
     }
     pub fn release(&mut self) {
         if self.drag.is_none() {
@@ -655,7 +669,7 @@ mod tests {
             g.rng = Random::new(seed);
             g.level();
             let pigs = g.pigs();
-            assert!(pigs > 0);
+            assert!((3..=5).contains(&pigs));
             assert!(!g.needs_tick());
             let before: Vec<_> = g.bodies.iter().map(|b| b.p).collect();
             for _ in 0..240 {

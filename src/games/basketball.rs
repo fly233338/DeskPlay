@@ -68,23 +68,32 @@ impl Game {
         ((z ^ (z >> 31)) >> 40) as f32 / 16_777_216.0
     }
     fn next_ball(&mut self) {
-        let left = 110.0_f32.min(self.width * 0.2);
-        let right = (self.width * 0.48).min(self.width - 460.0).max(left);
+        let minimum_gap = 420.0_f32.min((self.width - 340.0).max(120.0));
+        let max_origin_x = self.width - RADIUS - 180.0 - 16.0;
+        let left = 128.0_f32.min(self.width * 0.3);
+        let right = (self.width * 0.48)
+            .min(max_origin_x - minimum_gap)
+            .max(left);
+        let top = 208.0_f32.min(self.height * 0.5);
+        let bottom = (self.height - 110.0).max(top);
         self.hoop.center = Point::new(
             left + (right - left) * self.random_unit(),
-            150.0 + (self.height - 290.0).max(0.0) * self.random_unit(),
-        );
-        let far = (self.hoop.center.x
-            + (self.width * 0.75).min(0.85 * MAX_SPEED * MAX_SPEED / GRAVITY))
-        .min(self.width - RADIUS - 180.0 - 16.0);
-        let near = (self.hoop.right().x + 180.0).min(far);
-        let top = (self.hoop.center.y - (self.height * 0.28).min(240.0)).max(RADIUS + 32.0);
-        let bottom = (self.hoop.center.y + (self.height * 0.08).min(64.0))
-            .min(self.height - RADIUS - 32.0)
-            .max(top);
-        self.origin = Point::new(
-            near + (far - near) * self.random_unit(),
             top + (bottom - top) * self.random_unit(),
+        );
+        let reach = 0.90 * MAX_SPEED * MAX_SPEED / GRAVITY;
+        let far = (max_origin_x - self.hoop.center.x).min(reach);
+        let near = minimum_gap.min(far);
+        let gap = near + (far - near) * self.random_unit();
+        // The projectile envelope bounds upward shots as well as horizontal range.
+        let rise_limit = (reach * reach - gap * gap) / (2.0 * reach);
+        let vertical = (self.height * 0.35).min(280.0);
+        let high = (self.hoop.center.y - vertical).max(RADIUS + 32.0);
+        let low = (self.hoop.center.y + vertical.min(rise_limit * 0.9))
+            .min(self.height - RADIUS - 32.0)
+            .max(high);
+        self.origin = Point::new(
+            self.hoop.center.x + gap,
+            high + (low - high) * self.random_unit(),
         );
         self.shot_id = self.shot_id.wrapping_add(1);
         self.reset();
@@ -284,7 +293,7 @@ impl Game {
         let mut scene = self.scenery();
         let (min, max) = self.hoop.board();
         let size = max.x - min.x;
-        for row in 0..4 {
+        for row in 0..5 {
             let at = Point::new(min.x, min.y + row as f32 * size);
             if let Some(image) = icons.get(2 % icons.len().max(1)) {
                 scene.push(Primitive::Image {
@@ -353,7 +362,12 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(centers, vec![g.hoop.left(), g.hoop.right()]);
+        assert_eq!(centers.len(), 7);
+        assert_eq!(&centers[5..], &[g.hoop.left(), g.hoop.right()]);
+        let (min, max) = g.hoop.board();
+        assert_eq!(max.x - min.x, physics::RIM_RADIUS * 2.0);
+        assert_eq!(max.y - min.y, physics::RIM_RADIUS * 10.0);
+        assert!(max.y < g.hoop.center.y - physics::RIM_RADIUS);
         assert!(
             (g.hoop.right().x - g.hoop.left().x - 2.0 * physics::RIM_RADIUS - 88.0).abs() < 0.001
         );
@@ -463,7 +477,9 @@ mod tests {
             for _ in 0..200 {
                 assert!(g.origin.x > g.hoop.right().x + RADIUS);
                 assert!(g.origin.x <= width - RADIUS - 31.0);
-                assert!(g.origin.y >= RADIUS && g.origin.y <= g.hoop.center.y + 64.0);
+                assert!(g.origin.y >= RADIUS && g.origin.y <= height - RADIUS);
+                assert!(g.origin.x - g.hoop.center.x >= 419.99);
+                assert!(g.hoop.board().0.y >= 0.0 && g.hoop.board().0.x >= 0.0);
                 let x = g.origin.x - g.hoop.center.x;
                 let rise = g.origin.y - g.hoop.center.y;
                 let minimum_speed_squared = GRAVITY * (rise + x.hypot(rise));
