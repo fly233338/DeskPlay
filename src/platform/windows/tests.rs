@@ -412,10 +412,30 @@ fn native_lifecycle_and_measurements() {
         1
     );
     assert!(platform.pending_event().is_none()); // No tray is installed by this offscreen test.
+    unsafe {
+        SendMessageW(
+            platform.control.0,
+            WM_HOTKEY,
+            Some(WPARAM(RESTART_HOTKEY as usize)),
+            Some(LPARAM(0)),
+        );
+    }
+    assert!(matches!(platform.pending_event(), Some(Event::Restart)));
     let written = std::cell::Cell::new(false);
     assert!(!platform.save_settings(
         Settings {
             shortcut: EXIT_SHORTCUT,
+            ..Settings::default()
+        },
+        || {
+            written.set(true);
+            Ok(())
+        }
+    ));
+    assert!(!written.get());
+    assert!(!platform.save_settings(
+        Settings {
+            shortcut: RESTART_SHORTCUT,
             ..Settings::default()
         },
         || {

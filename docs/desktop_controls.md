@@ -11,7 +11,7 @@ Explorer's TaskbarCreated message re-adds the notification icon without a pollin
 
 Ctrl+Alt+Z is the default global start/hide toggle. Starting through the button, tray or shortcut
 uses the existing Show Desktop path. Hiding cancels the current shot and preserves points.
-Esc remains a game-local hide key; R restarts the session. Ctrl+Alt+Q is the fixed global Exit shortcut, including while a tray menu is open.
+Esc remains a game-local hide key; R or the global Ctrl+Alt+R restarts the selected game. Ctrl+Alt+Q is the fixed global Exit shortcut, including while a tray menu is open.
 
 Alt+Tab no longer disables the game. Flight and scoring continue behind ordinary applications;
 leaving the desktop cancels only an in-progress aim and releases capture. Foreground and root
@@ -135,3 +135,10 @@ Final stability measurements (Windows 10, current 150% DPI environment): release
 The final native lifecycle run retained GDI 44 → 44 and USER 15 → 15 over 100 offscreen cycles, with 0.000 CPU seconds during a two-second hidden sample. Hide API paths measured 7.851 / 3.231 ms; 120 unpaced synthetic 22-circle frames took 680.433 ms wall / 0.640625 CPU seconds. No measured resource growth appeared in that bounded run. Recovery records are separated by Windows session ID to match the named-mutex scope; concurrent different-session UI behavior is not claimed tested.
 
 The computer-use helper was attempted again and returned app-server OS error 3. Physical Win+D/Alt+Tab, lock/unlock, real Explorer restart, Windows 11, other DPI values and multiple displays remain unverified. No simulated message test is reported as a completed interactive acceptance test. The release lives at the single project-root `DeskPlay.exe` entry; package-scoped Cargo cleanup removed intermediate DeskPlay executables after validation. Dependency caches and offline preview files remain. No new crate, game, setting, CI workflow or publication material was added; the existing windows crate additionally enables its Security API feature for the native mutex.
+
+
+## Shared restart shortcut — 2026-12-05
+
+Ctrl+Alt+R restarts the selected Basketball, Snooker or Curling session, clearing score and in-progress interaction while preserving active/hidden state. The existing native Restart action is reused; the shortcut also dismisses an open tray popup before dispatch. Its registration is independent of the configurable Play/Hide shortcut and Ctrl+Alt+Q Exit. Ctrl+Alt+R is reserved against reassignment to Play/Hide; registration failure is shown in the panel while local R and tray Restart remain available.
+
+Curling intentionally retains the final four-stone score rather than silently clearing it. The result now displays Ctrl+Alt+R as the immediate way to play another round. Tests verify all three games reset, a completed Curling round can launch another stone, native hotkey routing and reserved-key persistence rejection. No additional settings or animation timers were introduced.

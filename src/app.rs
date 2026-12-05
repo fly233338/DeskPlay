@@ -327,7 +327,7 @@ pub fn run() -> windows::core::Result<()> {
                     redraw = true;
                 }
             }
-            Event::Restart if app.active => {
+            Event::Restart => {
                 app.game.restart();
                 platform.release_capture();
                 app.invalidate();
@@ -429,6 +429,47 @@ mod tests {
         g.hide();
         assert!(!g.moving());
         assert_eq!(g.dimensions(), (1280., 720.));
+    }
+    #[test]
+    fn restart_resets_each_selected_game() {
+        for &selected in Selection::ALL {
+            let mut game = Game::new(selected, 1280.0, 720.0);
+            match &mut game {
+                Game::Basketball(s) => {
+                    s.game.score = 12;
+                    let p = s.game.position;
+                    assert!(s.game.begin(p));
+                    s.game.aim(Point::new(p.x + 60.0, p.y + 60.0));
+                    s.game.release();
+                }
+                Game::Snooker(s) => {
+                    s.score = 12;
+                    let p = s.balls[0].p;
+                    assert!(s.begin(p));
+                    s.aim(Point::new(p.x - 60.0, p.y));
+                    s.release();
+                }
+                Game::Curling(s) => {
+                    s.thrown = 4;
+                    s.score = 12;
+                }
+            }
+            game.restart();
+            game.invalidate();
+            assert!(!game.moving());
+            match &game {
+                Game::Basketball(s) => assert_eq!(s.game.score, 0),
+                Game::Snooker(s) => {
+                    assert_eq!(s.score, 0);
+                    assert_eq!(s.balls.iter().filter(|b| b.live).count(), 22);
+                }
+                Game::Curling(s) => {
+                    assert_eq!(s.score, 0);
+                    assert_eq!(s.thrown, 0);
+                    assert_eq!(s.balls.len(), 1);
+                }
+            }
+        }
     }
     #[test]
     fn export_snooker_preview() {

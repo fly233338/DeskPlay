@@ -6,7 +6,7 @@ Hold the waiting stone, swipe right and release. Recent pointer motion controls 
 
 While sliding, press near the small cue ahead of the current stone and scrub. Actual motion in that area grants at most 140 milliseconds of reduced resistance, refreshed by movement. Holding still does nothing. Sweeping reduces friction to 45% of normal, never adds velocity, and follows the stone's actual direction after a bounce. Losing capture or changing focus stops active sweeping.
 
-All four work-area edges rebound with 0.82 restitution along the collision axis. Stones remain in play and can displace one another. After four deliveries settle, score each stone's centre: inner ring 3, middle 2, outer 1, outside 0. R restarts. Hide rolls an unfinished delivery back; game selection starts a new session. A work-area size change fits a fresh round.
+All four work-area edges rebound with 0.82 restitution along the collision axis. Stones remain in play and can displace one another. After four deliveries settle, score each stone's centre: inner ring 3, middle 2, outer 1, outside 0. R or the global Ctrl+Alt+R starts a fresh four-stone round. The finished score remains visible until restart, with a short Ctrl+Alt+R hint. Hide rolls an unfinished delivery back; game selection starts a new session. A work-area size change fits a fresh round.
 
 The shared circle solver handles collisions; Curling owns gesture sampling, sweeping and scoring. There is no spin, curved flight, opponent, AI or audio. Static/hidden games do not run an animation timer.
 

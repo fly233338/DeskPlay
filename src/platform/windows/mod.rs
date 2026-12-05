@@ -37,6 +37,11 @@ const ICONS_READY: u32 = WM_APP + 1;
 const FOREGROUND_CHANGED: u32 = WM_APP + 2;
 const HOTKEY: i32 = 1;
 const EXIT_HOTKEY: i32 = 3;
+const RESTART_HOTKEY: i32 = 4;
+const RESTART_SHORTCUT: Shortcut = Shortcut {
+    modifiers: 3,
+    key: b'R' as u32,
+};
 const EXIT_SHORTCUT: Shortcut = Shortcut {
     modifiers: 3,
     key: b'Q' as u32,
@@ -207,6 +212,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             }));
         }
         WM_HOTKEY if wp.0 == EXIT_HOTKEY as usize => request_quit(),
+        WM_HOTKEY if wp.0 == RESTART_HOTKEY as usize => {
+            // End the popup loop on this UI thread before processing Restart.
+            unsafe {
+                let _ = EndMenu();
+            }
+            enqueue(NativeEvent::Restart);
+        }
         WM_HOTKEY if wp.0 == 1 || wp.0 == 2 => enqueue(NativeEvent::Toggle),
         WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
             let mut point = POINT {
@@ -396,6 +408,7 @@ pub struct Platform {
     area_inset: f32,
     _hotkey: Option<Hotkey>,
     _exit_hotkey: Option<Hotkey>,
+    _restart_hotkey: Option<Hotkey>,
     icons: mpsc::Receiver<Vec<Icon>>,
     icon_requests: mpsc::Sender<()>,
     icon_loading: bool,
@@ -599,6 +612,11 @@ impl Platform {
             } else {
                 None
             };
+            let restart_hotkey = if show_panel {
+                Hotkey::register(control.0, RESTART_HOTKEY, RESTART_SHORTCUT).ok()
+            } else {
+                None
+            };
             let hotkey = if show_panel {
                 Hotkey::register(control.0, HOTKEY, configuration.shortcut).ok()
             } else {
@@ -609,6 +627,9 @@ impl Platform {
             }
             if show_panel && exit_hotkey.is_none() {
                 set_text(status, "Exit shortcut in use");
+            }
+            if show_panel && restart_hotkey.is_none() {
+                set_text(status, "Restart shortcut in use");
             }
             TASKBAR_MESSAGE.with(|slot| slot.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
             let tray = if show_panel {
@@ -681,6 +702,7 @@ impl Platform {
                 area_inset: 16.0,
                 _hotkey: hotkey,
                 _exit_hotkey: exit_hotkey,
+                _restart_hotkey: restart_hotkey,
                 icons: rx,
                 icon_requests,
                 icon_loading: true,
@@ -1341,9 +1363,16 @@ impl Platform {
         candidate: Settings,
         persist: impl FnOnce() -> std::io::Result<()>,
     ) -> bool {
-        if candidate.shortcut == EXIT_SHORTCUT {
+        let reserved = if candidate.shortcut == EXIT_SHORTCUT {
+            Some("Ctrl+Alt+Q is reserved for Exit")
+        } else if candidate.shortcut == RESTART_SHORTCUT {
+            Some("Ctrl+Alt+R is reserved for Restart")
+        } else {
+            None
+        };
+        if let Some(message) = reserved {
             if let Some(form) = &self.settings_window {
-                form.error("Ctrl+Alt+Q is reserved for Exit");
+                form.error(message);
             }
             return false;
         }

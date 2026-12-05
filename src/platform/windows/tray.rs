@@ -61,7 +61,7 @@ impl Tray {
             for (id, title) in [
                 (100, w!("Open")),
                 (101, if active { w!("Hide") } else { w!("Play") }),
-                (102, w!("Restart")),
+                (102, w!("Restart\tCtrl+Alt+R")),
                 (103, w!("Settings")),
             ] {
                 let flags = if id == 102 && !active {

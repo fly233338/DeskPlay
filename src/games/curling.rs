@@ -307,7 +307,7 @@ impl Game {
             width: 0.0,
         });
         let text = if self.thrown == 4 && !self.flying {
-            format!("{} points", self.score)
+            format!("{} points · Ctrl+Alt+R", self.score)
         } else if self.flying {
             format!("{} / 4", self.thrown)
         } else {
@@ -395,6 +395,17 @@ mod tests {
         }
         assert_eq!(g.thrown, 4);
         assert_eq!(g.balls.len(), 4);
+        g.restart();
+        assert_eq!(g.thrown, 0);
+        assert_eq!(g.score, 0);
+        assert_eq!(g.balls.len(), 1);
+        throw(&mut g, 220.0);
+        assert!(g.moving());
+        assert_eq!(g.thrown, 1);
+        // Restore four entries for the following independent ring-scoring assertions.
+        while g.balls.len() < 4 {
+            g.balls.push(Ball::new(Point::default()));
+        }
         for b in &mut g.balls {
             b.live = false;
         }
