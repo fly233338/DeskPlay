@@ -23,19 +23,16 @@ rather than cancelling a shot or simulating a large jump.
 
 ## Settings
 
-A separate compact native page contains only:
+The compact dark settings page follows the selected game. The application supplies its title and option descriptors; the Windows layer renders generic controls and never references game implementations.
 
-- Shortcut: modifier(s) plus a letter, digit or function key; default Ctrl+Alt+Z.
-- Object: Desktop icons (default, with basketball fallback) or Basketball.
-- Aim line: On by default.
+- Shared Shortcut: one global key combination, default Ctrl+Alt+Z.
+- Basketball: Object and Aim line, preserving existing values.
+- Snooker: Aim line On, Foul penalty Off by default.
+- Curling: Sensitivity Low by default, optionally Normal.
 
-Save applies changes and writes UTF-8 settings.ini under LOCALAPPDATA/DeskPlay. Defaults edits
-only the draft; closing discards unsaved changes. Shortcut registration is staged before saving:
-a conflict or persistence error leaves the old registration and live settings intact. No database,
-UI runtime, global keyboard hook, audio, startup service or extra theme was added. Object and Aim line currently apply only to Basketball.
+Save updates the draft without replacing other games' values. Defaults resets the current game's fields and the shared shortcut only. Selection changes close and discard an open draft. Existing settings.ini keys remain valid; missing new fields take defaults. New saves include all fields. No additional dependency, configuration framework or game-specific hotkey is introduced. Registration/save failure retains the current live configuration.
 
-Main/settings controls reflow on DPI messages. Keyboard focus and native button accessibility
-are retained. The settings shortcut is captured only while its focused button is listening.
+Native keyboard navigation and DPI reflow remain in place. Shortcut capture runs only while its button is listening. Basketball image-source changes during flight wait until the next ball.
 
 ## Validation — 2026-12-05
 
@@ -67,7 +64,7 @@ The arrows select Basketball, Snooker or Curling; selection ends the current gam
 
 On entry, finish the asynchronous icon read before temporarily hiding Explorer's desktop list view. A scoped visibility guard restores the view on Hide, Esc, selection change, normal exit or a returned error. Originally hidden icons stay hidden. This does not modify the persisted desktop-icon preference, files, or item positions. Alt+Tab keeps both the game and the temporary hiding active. Suspend releases the visibility guard and resume reacquires it. Forced termination cannot run cleanup; no watchdog is installed.
 
-The current settings form is unchanged: the shortcut controls the selected game, while Object and Aim line remain Basketball options.
+The original three-game release kept the Basketball-only settings form; the current scoped page is described above.
 
 First-batch checks: 18 ordinary tests plus three explicit Windows tests passed, including hiding/restoring the real Shell view, reading eight current icons, and unchanged GDI/USER handle counts over 100 offscreen lifecycle cycles. Live game mouse interaction remains unverified. Earlier binary and memory measurements above describe the previous release.
 
@@ -83,3 +80,18 @@ First-batch checks: 18 ordinary tests plus three explicit Windows tests passed, 
 - Both new layouts were rendered and visually inspected offline. The Windows computer-use helper was attempted again and failed with app-server OS error 3; real swipe/sweep feel, pocket difficulty, tray clicks, Alt+Tab, Explorer restart, other DPI settings and multiple monitors remain manual acceptance items.
 
 See [Snooker](games/snooker.md) and [Curling](games/curling.md) for controls and deliberate rule simplifications. Work-area size changes start a fitted Snooker rack (retaining score) or a fresh Curling round; neither game persists a session across process exits.
+
+
+## Scoped settings and subtle layouts — 2026-12-05
+
+The Snooker/Curling work area now has zero extra inset; Basketball keeps its existing 16 DIP inset. Snooker removes the centred 2:1 table and renders clipped edge pockets without table/baulk lines. Curling is horizontal, borderless and rebounds at all four edges. Game documents describe the new controls and scoring defaults.
+
+Overlay callbacks now coalesce native hide/minimize notifications with desktop layer changes. Each rendered layer retains its intended position and bitmap. When the app remains active and unsuspended, hidden/minimized layers are restored without activation; ordinary desktop coverage is handled by the existing non-topmost ordering. Hide clears requested layers before calling native APIs, so queued notifications cannot resurrect a hidden game. There is no polling timer, keyboard interception, Explorer parenting or forced topmost window.
+
+Verification: fmt, Clippy and 27 ordinary tests passed. Three explicit Windows tests passed, including native hide/minimize notification delivery, cached restoration without foreground changes, and no restoration after intentional Hide. The same run retained GDI 44 → 44 and USER 15 → 15 over 100 offscreen cycles; hidden 2-second CPU time was 0.000 seconds. Native hide paths were 8.769/8.829 ms; these are not end-to-end input latency measurements. The 22-circle synthetic render test took 732.154 ms for 120 unpaced frames, not a gameplay FPS measurement. Offline views of both games and each settings page were visually checked.
+
+The computer-use helper was retried and still failed to start its app-server (OS error 3). **Actual repeated Win+D, application restoration after Win+D, and Win+D during still/moving/hidden gameplay remain unverified.** The native tests simulate owned-window hide/minimize events and are not presented as a completed Win+D acceptance test. Other monitor/DPI environments likewise remain unverified.
+
+The previous release was still running during delivery. The new executable is built separately at `target/updated/release/deskplay.exe`; exit the old copy through the tray before opening the new one, so its desktop-visibility guard can restore icons normally.
+
+The updated release build completed successfully: 477,184 bytes (466 KiB). No new dependencies were added. The independent updated binary was not started alongside the running old copy, avoiding conflicting hotkeys and competing desktop-visibility ownership.

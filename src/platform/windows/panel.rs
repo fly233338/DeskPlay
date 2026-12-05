@@ -155,7 +155,12 @@ fn content(dc: HDC, scale: f32) {
         )
     });
 }
+thread_local! { static SETTINGS_PAGE: std::cell::Cell<crate::shared::settings::SettingsPage> = const { std::cell::Cell::new(crate::shared::settings::SettingsPage{title:"Settings",options:&[]}) }; }
+pub fn set_settings_page(page: crate::shared::settings::SettingsPage) {
+    SETTINGS_PAGE.with(|p| p.set(page));
+}
 fn settings_content(dc: HDC, scale: f32) {
+    let page = SETTINGS_PAGE.with(|p| p.get());
     background(dc, (320.0 * scale) as i32, (340.0 * scale) as i32);
     rounded(
         dc,
@@ -166,14 +171,19 @@ fn settings_content(dc: HDC, scale: f32) {
     );
     text(
         dc,
-        "Settings",
+        page.title,
         rect(scale, 20.0, 18.0, 200.0, 28.0),
         20.0,
         scale,
         0xf4f4f5,
         false,
     );
-    for (label, y) in [("Shortcut", 66.0), ("Object", 136.0), ("Aim line", 213.0)] {
+    for (label, y) in std::iter::once(("Shortcut", 66.0)).chain(
+        page.options
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.label(), if i == 0 { 136.0 } else { 213.0 })),
+    ) {
         text(
             dc,
             label,
@@ -342,7 +352,26 @@ pub fn round_size(hwnd: HWND, scale: f32, width: f32, height: f32) -> Result<()>
 #[cfg(test)]
 #[test]
 fn export_panel_preview() {
-    for settings in [false, true] {
+    use crate::shared::settings::{SettingOption::*, Settings, SettingsPage};
+    for page in [
+        None,
+        Some(SettingsPage {
+            title: "Basketball",
+            options: &[BasketballObject, BasketballAim],
+        }),
+        Some(SettingsPage {
+            title: "Snooker",
+            options: &[SnookerAim, SnookerPenalty],
+        }),
+        Some(SettingsPage {
+            title: "Curling",
+            options: &[CurlingSensitivity],
+        }),
+    ] {
+        let settings = page.is_some();
+        if let Some(page) = page {
+            set_settings_page(page);
+        }
         let scale = 2.0;
         let height = if settings { 340.0 } else { HEIGHT };
         let mut surface = Surface::new((WIDTH * scale) as i32, (height * scale) as i32).unwrap();
@@ -351,7 +380,7 @@ fn export_panel_preview() {
         } else {
             content(surface.dc, scale);
         }
-        let buttons = if settings {
+        let mut buttons = if settings {
             vec![
                 (11, "Save", 20., 284., 180., 36.),
                 (12, "Defaults", 212., 284., 88., 36.),
@@ -370,6 +399,14 @@ fn export_panel_preview() {
                 (5, "", 268., 86., 28., 28.),
             ]
         };
+        if let Some(page) = page {
+            buttons.retain(|(id, _, _, _, _, _)| *id != 15 || page.options.len() > 1);
+            for (id, label, _, _, _, _) in &mut buttons {
+                if *id == 14 || *id == 15 {
+                    *label = page.options[(*id - 14) as usize].value(Settings::default());
+                }
+            }
+        }
         for (id, label, x, y, w, h) in buttons {
             let bounds = rect(scale, x, y, w, h);
             let layer =
@@ -402,13 +439,12 @@ fn export_panel_preview() {
                 .unwrap();
             }
         }
-        surface
-            .save_bmp(if settings {
-                "target/settings-preview.bmp"
-            } else {
-                "target/panel-preview.bmp"
-            })
-            .unwrap();
+        let path = if let Some(page) = page {
+            format!("target/settings-{}.bmp", page.title.to_lowercase())
+        } else {
+            "target/panel-preview.bmp".into()
+        };
+        surface.save_bmp(&path).unwrap();
     }
 }
 

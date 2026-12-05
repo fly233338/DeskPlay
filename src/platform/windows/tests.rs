@@ -222,6 +222,7 @@ fn native_lifecycle_and_measurements() {
         },
         basketball: true,
         trajectory: false,
+        ..Settings::default()
     };
     assert!(
         !platform.save_settings(candidate, || Err(std::io::Error::other(
@@ -294,6 +295,38 @@ fn native_lifecycle_and_measurements() {
             "desktop overlays must remain below an ordinary application window"
         );
     }
+    // Simulate Shell changes to our offscreen layers, without sending Win+D to the user's desktop.
+    platform.set_scene(&scene).unwrap();
+    platform.draw(position, 24.0, &[]).unwrap();
+    pump();
+    while platform.pending_event().is_some() {}
+    let before = unsafe { GetForegroundWindow() };
+    unsafe {
+        let _ = ShowWindow(platform.actor.0, SW_SHOWMINNOACTIVE);
+        let _ = ShowWindow(platform.scenery.0, SW_HIDE);
+    }
+    pump();
+    let mut notified = false;
+    while let Some(event) = platform.pending_event() {
+        notified |= matches!(event, Event::Foreground);
+    }
+    assert!(notified);
+    println!(
+        "Before recovery: actor minimized={}, scenery visible={}",
+        unsafe { IsIconic(platform.actor.0) }.as_bool(),
+        unsafe { IsWindowVisible(platform.scenery.0) }.as_bool()
+    );
+    platform.restore_layers().unwrap();
+    platform.sync_layers();
+    assert!(!unsafe { IsIconic(platform.actor.0) }.as_bool());
+    assert!(unsafe { IsWindowVisible(platform.actor.0) }.as_bool());
+    assert!(unsafe { IsWindowVisible(platform.scenery.0) }.as_bool());
+    assert_eq!(unsafe { GetForegroundWindow() }, before);
+    platform.hide();
+    pump();
+    platform.restore_layers().unwrap();
+    assert!(!unsafe { IsWindowVisible(platform.actor.0) }.as_bool());
+    assert!(!unsafe { IsWindowVisible(platform.scenery.0) }.as_bool());
     drop(cover);
     let objects: Vec<_> = (0..22)
         .map(|i| Primitive::Circle {

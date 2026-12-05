@@ -30,21 +30,6 @@ impl Bounds {
     pub fn height(self) -> f32 {
         self.bottom - self.top
     }
-    pub fn edges(self) -> Vec<Primitive> {
-        let a = Point::new(self.left, self.top);
-        let b = Point::new(self.right, self.top);
-        let c = Point::new(self.right, self.bottom);
-        let d = Point::new(self.left, self.bottom);
-        [(a, b), (b, c), (c, d), (d, a)]
-            .into_iter()
-            .map(|(from, to)| Primitive::Line {
-                from,
-                to,
-                color: 0xff758583,
-                width: 2.0,
-            })
-            .collect()
-    }
 }
 pub fn speed(p: Point) -> f32 {
     p.x.hypot(p.y)
@@ -148,13 +133,13 @@ pub fn sprite(out: &mut Vec<Primitive>, p: Point, r: f32, image: Option<&Arc<Ico
     let mark = Point::new(p.x + r * 0.72, p.y - r * 0.72);
     out.push(Primitive::Circle {
         center: mark,
-        radius: r * 0.34 + 1.5,
+        radius: r * 0.22 + 0.75,
         color: 0xffdedee3,
         width: 0.0,
     });
     out.push(Primitive::Circle {
         center: mark,
-        radius: r * 0.34,
+        radius: r * 0.22,
         color,
         width: 0.0,
     });

@@ -31,6 +31,9 @@ pub struct Settings {
     pub shortcut: Shortcut,
     pub basketball: bool,
     pub trajectory: bool,
+    pub snooker_trajectory: bool,
+    pub snooker_penalty: bool,
+    pub curling_low: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -41,13 +44,16 @@ impl Default for Settings {
             },
             basketball: false,
             trajectory: true,
+            snooker_trajectory: true,
+            snooker_penalty: false,
+            curling_low: true,
         }
     }
 }
 impl Settings {
     pub fn encode(self) -> String {
         format!(
-            "modifiers={}\nkey={}\nsource={}\ntrajectory={}\n",
+            "modifiers={}\nkey={}\nsource={}\ntrajectory={}\nsnooker_trajectory={}\nsnooker_penalty={}\ncurling_low={}\n",
             self.shortcut.modifiers,
             self.shortcut.key,
             if self.basketball {
@@ -55,7 +61,10 @@ impl Settings {
             } else {
                 "desktop"
             },
-            self.trajectory
+            self.trajectory,
+            self.snooker_trajectory,
+            self.snooker_penalty,
+            self.curling_low
         )
     }
     pub fn parse(text: &str) -> Option<Self> {
@@ -73,10 +82,87 @@ impl Settings {
                     }
                 }
                 "trajectory" => value.trajectory = field.trim().parse().ok()?,
+                "snooker_trajectory" => value.snooker_trajectory = field.trim().parse().ok()?,
+                "snooker_penalty" => value.snooker_penalty = field.trim().parse().ok()?,
+                "curling_low" => value.curling_low = field.trim().parse().ok()?,
                 _ => return None,
             }
         }
         value.shortcut.valid().then_some(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SettingOption {
+    BasketballObject,
+    BasketballAim,
+    SnookerAim,
+    SnookerPenalty,
+    CurlingSensitivity,
+}
+impl SettingOption {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BasketballObject => "Object",
+            Self::BasketballAim | Self::SnookerAim => "Aim line",
+            Self::SnookerPenalty => "Foul penalty",
+            Self::CurlingSensitivity => "Sensitivity",
+        }
+    }
+    fn field(self, settings: &mut Settings) -> &mut bool {
+        match self {
+            Self::BasketballObject => &mut settings.basketball,
+            Self::BasketballAim => &mut settings.trajectory,
+            Self::SnookerAim => &mut settings.snooker_trajectory,
+            Self::SnookerPenalty => &mut settings.snooker_penalty,
+            Self::CurlingSensitivity => &mut settings.curling_low,
+        }
+    }
+    pub fn value(self, mut settings: Settings) -> &'static str {
+        let enabled = *self.field(&mut settings);
+        match self {
+            Self::BasketballObject => {
+                if enabled {
+                    "Basketball"
+                } else {
+                    "Desktop icons"
+                }
+            }
+            Self::CurlingSensitivity => {
+                if enabled {
+                    "Low"
+                } else {
+                    "Normal"
+                }
+            }
+            _ => {
+                if enabled {
+                    "On"
+                } else {
+                    "Off"
+                }
+            }
+        }
+    }
+    pub fn toggle(self, settings: &mut Settings) {
+        let value = self.field(settings);
+        *value = !*value;
+    }
+    pub fn reset(self, settings: &mut Settings) {
+        *self.field(settings) = *self.field(&mut Settings::default());
+    }
+}
+#[derive(Clone, Copy)]
+pub struct SettingsPage {
+    pub title: &'static str,
+    pub options: &'static [SettingOption],
+}
+impl SettingsPage {
+    pub fn reset(self, settings: &mut Settings) {
+        settings.shortcut = Settings::default().shortcut;
+        for option in self.options {
+            option.reset(settings);
+        }
     }
 }
 #[cfg(test)]
@@ -100,5 +186,29 @@ mod tests {
         ] {
             assert!(Settings::parse(text).is_none());
         }
+    }
+    #[test]
+    fn existing_values_and_scoped_defaults() {
+        let mut settings =
+            Settings::parse("modifiers=3\nkey=88\nsource=basketball\ntrajectory=false\n").unwrap();
+        assert!(
+            settings.basketball
+                && !settings.trajectory
+                && settings.curling_low
+                && settings.snooker_trajectory
+                && !settings.snooker_penalty
+        );
+        let page = SettingsPage {
+            title: "Snooker",
+            options: &[SettingOption::SnookerAim, SettingOption::SnookerPenalty],
+        };
+        SettingOption::SnookerAim.toggle(&mut settings);
+        SettingOption::SnookerPenalty.toggle(&mut settings);
+        settings.curling_low = false;
+        page.reset(&mut settings);
+        assert!(settings.basketball && !settings.trajectory && !settings.curling_low);
+        assert!(settings.snooker_trajectory && !settings.snooker_penalty);
+        assert_eq!(settings.shortcut, Settings::default().shortcut);
+        assert_eq!(Settings::parse(&settings.encode()), Some(settings));
     }
 }

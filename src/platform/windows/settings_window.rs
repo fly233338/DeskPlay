@@ -1,5 +1,5 @@
 use super::{CAPTURING, SETTINGS, Window, create_window, make_button, panel, set_text};
-use crate::shared::settings::Settings;
+use crate::shared::settings::{Settings, SettingsPage};
 use windows::{
     Win32::{
         Foundation::*,
@@ -12,6 +12,7 @@ use windows::{
 pub struct SettingsWindow {
     pub window: Window,
     pub draft: Settings,
+    pub page: SettingsPage,
     shortcut: HWND,
     source: HWND,
     trajectory: HWND,
@@ -19,8 +20,9 @@ pub struct SettingsWindow {
     _font: panel::Font,
 }
 impl SettingsWindow {
-    pub fn new(control: HWND, settings: Settings) -> Result<Self> {
+    pub fn new(control: HWND, settings: Settings, page: SettingsPage) -> Result<Self> {
         unsafe {
+            panel::set_settings_page(page);
             let scale = GetDpiForWindow(control) as f32 / 96.0;
             let mut bounds = RECT::default();
             GetWindowRect(control, &mut bounds)?;
@@ -87,6 +89,7 @@ impl SettingsWindow {
             let form = Self {
                 window,
                 draft: settings,
+                page,
                 shortcut,
                 source,
                 trajectory,
@@ -101,18 +104,31 @@ impl SettingsWindow {
     }
     pub fn update(&self) {
         set_text(self.shortcut, &self.draft.shortcut.label());
-        set_text(
-            self.source,
-            if self.draft.basketball {
-                "Basketball"
-            } else {
-                "Desktop icons"
-            },
-        );
-        set_text(
-            self.trajectory,
-            if self.draft.trajectory { "On" } else { "Off" },
-        );
+        for (index, hwnd) in [self.source, self.trajectory].into_iter().enumerate() {
+            if let Some(option) = self.page.options.get(index) {
+                set_text(hwnd, option.value(self.draft));
+            }
+            unsafe {
+                let _ = ShowWindow(
+                    hwnd,
+                    if index < self.page.options.len() {
+                        SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
+                );
+            }
+        }
+    }
+    pub fn toggle(&mut self, index: usize) {
+        if let Some(option) = self.page.options.get(index) {
+            option.toggle(&mut self.draft);
+        }
+        self.cancel_capture();
+    }
+    pub fn defaults(&mut self) {
+        self.page.reset(&mut self.draft);
+        self.cancel_capture();
     }
     pub fn error(&self, text: &str) {
         set_text(self.status, text);

@@ -1,13 +1,13 @@
 # Curling
 
-A single-player four-stone challenge on a transparent vertical lane. The house is above the launch point. Each stone uses a sampled desktop icon with a restrained circular base; existing images are reused when fewer than four are available.
+Single-player four-stone challenge across the selected monitor's work area: launch on the left, house on the right. The invisible boundaries exclude the taskbar. Only the stones, fine house rings, short stone-count/score label and small sweeping cue are drawn. No lane outline, aiming line or power bar is shown.
 
-Hold the waiting stone, swipe upward and release. Recent pointer motion determines direction and speed, with a resolution-dependent upper speed limit. A downward or stationary gesture does not consume a stone. The short line previews direction, not the final landing point.
+Hold the waiting stone, swipe right and release. Recent pointer motion controls direction and speed. Sensitivity defaults to Low (gain 0.40); Normal uses 0.65. The upper speed limit follows the horizontal work-area span so the house remains reachable. Leftward or nearly stationary releases do not consume a stone.
 
-During flight, press near the small bar ahead of the current stone and scrub back and forth. Actual motion in this area grants at most 140 milliseconds of reduced resistance, refreshed by continued movement. Holding still does nothing. Sweeping reduces friction to 45% of normal and never adds velocity. Releasing, losing capture or switching focus stops active sweeping. Existing stones can be displaced by later stones; a stone whose centre leaves the lane is removed.
+While sliding, press near the small cue ahead of the current stone and scrub. Actual motion in that area grants at most 140 milliseconds of reduced resistance, refreshed by movement. Holding still does nothing. Sweeping reduces friction to 45% of normal, never adds velocity, and follows the stone's actual direction after a bounce. Losing capture or changing focus stops active sweeping.
 
-After four stones stop, score each live stone's centre: inner ring 3, middle 2, outer 1, outside 0. R starts another round. Esc/Hide rolls an unfinished delivery back to its pre-throw positions and remaining stone count. Game selection starts a fresh session. A work-area size change fits a fresh round to the new area.
+All four work-area edges rebound with 0.82 restitution along the collision axis. Stones remain in play and can displace one another. After four deliveries settle, score each stone's centre: inner ring 3, middle 2, outer 1, outside 0. R restarts. Hide rolls an unfinished delivery back; game selection starts a new session. A work-area size change fits a fresh round.
 
-The shared circle solver handles equal-mass collisions; Curling owns friction, input sampling, sweeping and scoring. No spin, curling trajectory, opponent, AI, audio or additional settings are implemented. Static and hidden games do not run an animation timer.
+The shared circle solver handles collisions; Curling owns gesture sampling, sweeping and scoring. There is no spin, curved flight, opponent, AI or audio. Static/hidden games do not run an animation timer.
 
-Core validation covers four throws, ring scoring, downward rejection, interrupted-delivery rollback, sweeping distance without acceleration, and the requirement for actual pointer motion in front of the stone. The offline layout is visually inspected; real swipe/sweep feel remains manual acceptance.
+Tests cover four throws, ring scoring, rightward/leftward gestures, sensitivity values, all four rebounds, rollback and movement-dependent sweeping without acceleration. The horizontal layout was visually inspected offline. Real swipe/sweep feel remains manual acceptance.

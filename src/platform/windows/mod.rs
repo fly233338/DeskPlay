@@ -8,7 +8,7 @@ mod settings_window;
 mod tests;
 mod tray;
 
-use crate::shared::settings::{Settings, Shortcut};
+use crate::shared::settings::{Settings, SettingsPage, Shortcut};
 use crate::shared::{Dot, Icon, Point, Primitive};
 use renderer::Surface;
 use settings_window::SettingsWindow;
@@ -80,6 +80,7 @@ thread_local! {
     static CAPTURING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TASKBAR_MESSAGE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static LAYER_QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LAYERS: std::cell::Cell<[HWND;3]> = const {std::cell::Cell::new([HWND(std::ptr::null_mut());3])};
     static CONTROL: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
 }
 fn enqueue(event: NativeEvent) {
@@ -90,11 +91,27 @@ fn enqueue(event: NativeEvent) {
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let is_control = CONTROL.with(|c| c.get()) == hwnd;
     let is_settings = SETTINGS.with(|c| c.get()) == hwnd;
+    let is_layer = LAYERS.with(|v| v.get().contains(&hwnd));
     if message != 0 && message == TASKBAR_MESSAGE.with(|c| c.get()) {
         enqueue(NativeEvent::RecreateTray);
         return LRESULT(0);
     }
     match message {
+        WM_SHOWWINDOW if is_layer && wp.0 == 0 => {
+            queue_layers();
+            return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
+        }
+        WM_SIZE if is_layer && wp.0 == SIZE_MINIMIZED as usize => {
+            queue_layers();
+            return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
+        }
+        WM_WINDOWPOSCHANGED if is_layer => {
+            // SAFETY: Windows supplies WINDOWPOS for the duration of this callback.
+            if unsafe { (*(lp.0 as *const WINDOWPOS)).flags.contains(SWP_HIDEWINDOW) } {
+                queue_layers();
+            }
+            return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
+        }
         WM_PAINT if is_settings => {
             panel::paint_settings(hwnd);
             return LRESULT(0);
@@ -303,7 +320,7 @@ struct Area {
     scale: f32,
 }
 impl Area {
-    fn read(monitor: HMONITOR) -> Result<Self> {
+    fn read(monitor: HMONITOR, inset: f32) -> Result<Self> {
         // SAFETY: correctly sized output structure and a system-provided monitor handle.
         unsafe {
             let mut info = MONITORINFO {
@@ -314,7 +331,7 @@ impl Area {
             let (mut x, mut y) = (96, 96);
             GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y)?;
             let scale = x as f32 / 96.0;
-            let margin = (16.0 * scale) as i32;
+            let margin = (inset * scale) as i32;
             let mut rect = info.rcWork;
             rect.left += margin;
             rect.top += margin;
@@ -333,6 +350,8 @@ pub struct Platform {
     tray: Option<tray::Tray>,
     settings_window: Option<SettingsWindow>,
     configuration: Settings,
+    settings_page: SettingsPage,
+    area_inset: f32,
     _hotkey: Option<Hotkey>,
     icons: mpsc::Receiver<Vec<Icon>>,
     icon_requests: mpsc::Sender<()>,
@@ -351,6 +370,7 @@ pub struct Platform {
     timer: bool,
     actor_uploaded: bool,
     actor_clip: Option<RECT>,
+    layer_positions: [Option<Point>; 3],
 }
 
 impl Drop for Platform {
@@ -456,7 +476,7 @@ impl Platform {
             }
             let mut cursor = POINT::default();
             GetCursorPos(&mut cursor)?;
-            let area = Area::read(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST))?;
+            let area = Area::read(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), 16.0)?;
             let s = area.scale;
             let control = create_window(
                 w!("DeskPlay"),
@@ -528,6 +548,7 @@ impl Platform {
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
                 small,
             )?;
+            LAYERS.with(|v| v.set([actor.0, preview.0, scenery.0]));
             let hotkey = if show_panel {
                 Hotkey::register(control.0, HOTKEY, configuration.shortcut).ok()
             } else {
@@ -600,6 +621,11 @@ impl Platform {
                 tray,
                 settings_window: None,
                 configuration,
+                settings_page: SettingsPage {
+                    title: "Settings",
+                    options: &[],
+                },
+                area_inset: 16.0,
                 _hotkey: hotkey,
                 icons: rx,
                 icon_requests,
@@ -618,6 +644,7 @@ impl Platform {
                 timer: false,
                 actor_uploaded: false,
                 actor_clip: None,
+                layer_positions: [None; 3],
             };
             if show_panel {
                 let _ = ShowWindow(platform.control.0, SW_SHOW);
@@ -633,6 +660,14 @@ impl Platform {
         )
     }
 
+    pub fn settings_page(&mut self, page: SettingsPage) {
+        self.settings_window = None;
+        self.settings_page = page;
+    }
+    pub fn set_area_inset(&mut self, inset: f32) -> Result<()> {
+        self.area_inset = inset;
+        self.refresh_geometry()
+    }
     pub fn game_title(&self, name: &str, hint: &str) {
         panel::set_game(name, hint);
         unsafe {
@@ -655,6 +690,7 @@ impl Platform {
             max.y = max.y.max(b.y);
         }
         if primitives.is_empty() {
+            self.layer_positions[0] = None;
             unsafe {
                 let _ = ShowWindow(self.actor.0, SW_HIDE);
             }
@@ -669,6 +705,7 @@ impl Platform {
             .min(self.area.rect.bottom - self.area.rect.top);
         let (w, h) = (right - left, bottom - top);
         if w <= 0 || h <= 0 {
+            self.layer_positions[0] = None;
             unsafe {
                 let _ = ShowWindow(self.actor.0, SW_HIDE);
             }
@@ -691,8 +728,13 @@ impl Platform {
             self.area.rect.left + left,
             self.area.rect.top + top,
         )?;
+        self.layer_positions[0] = Some(Point::new(
+            (self.area.rect.left + left) as f32,
+            (self.area.rect.top + top) as f32,
+        ));
+        self.layer_positions[1] = None;
         unsafe {
-            if !IsWindowVisible(self.actor.0).as_bool() {
+            if IsIconic(self.actor.0).as_bool() || !IsWindowVisible(self.actor.0).as_bool() {
                 let _ = ShowWindow(self.actor.0, SW_SHOWNOACTIVATE);
             }
             let _ = ShowWindow(self.preview.0, SW_HIDE);
@@ -760,7 +802,7 @@ impl Platform {
                 MONITOR_DEFAULTTONEAREST,
             )
         };
-        self.area = Area::read(monitor)?;
+        self.area = Area::read(monitor, self.area_inset)?;
         self.reflow_panels()?;
         let size = (48.0 * self.area.scale).round() as i32;
         self.actor_surface = Surface::new(size, size)?;
@@ -833,6 +875,7 @@ impl Platform {
         Ok(())
     }
     pub fn hide(&mut self) {
+        self.layer_positions = [None; 3];
         self.finish_start(false);
         let _ = self.animate(false);
         self.release_capture();
@@ -861,6 +904,12 @@ impl Platform {
             right: (self.area.rect.right - x).min(size),
             bottom: (self.area.rect.bottom - y).min(size),
         };
+        self.layer_positions[0] = if clip.left < clip.right && clip.top < clip.bottom {
+            Some(Point::new(x as f32, y as f32))
+        } else {
+            None
+        };
+        self.layer_positions[1] = None;
         if clip.left >= clip.right || clip.top >= clip.bottom {
             unsafe {
                 if IsWindowVisible(self.actor.0).as_bool() {
@@ -894,7 +943,7 @@ impl Platform {
                 self.actor_clip = Some(clip);
             }
             unsafe {
-                if !IsWindowVisible(self.actor.0).as_bool() {
+                if IsIconic(self.actor.0).as_bool() || !IsWindowVisible(self.actor.0).as_bool() {
                     let _ = ShowWindow(self.actor.0, SW_SHOWNOACTIVATE);
                 }
             }
@@ -939,8 +988,14 @@ impl Platform {
                     self.area.rect.top + top,
                 )?;
                 self.preview_surface = Some(surface);
+                self.layer_positions[1] = Some(Point::new(
+                    (self.area.rect.left + left) as f32,
+                    (self.area.rect.top + top) as f32,
+                ));
                 unsafe {
-                    if !IsWindowVisible(self.preview.0).as_bool() {
+                    if IsIconic(self.preview.0).as_bool()
+                        || !IsWindowVisible(self.preview.0).as_bool()
+                    {
                         let _ = ShowWindow(self.preview.0, SW_SHOWNOACTIVATE);
                     }
                 }
@@ -1030,8 +1085,7 @@ impl Platform {
                 }
                 NativeEvent::Command(12) => {
                     if let Some(form) = &mut self.settings_window {
-                        form.draft = Settings::default();
-                        form.cancel_capture();
+                        form.defaults();
                     }
                     continue;
                 }
@@ -1043,12 +1097,7 @@ impl Platform {
                 }
                 NativeEvent::Command(command @ (14 | 15)) => {
                     if let Some(form) = &mut self.settings_window {
-                        if command == 14 {
-                            form.draft.basketball = !form.draft.basketball;
-                        } else {
-                            form.draft.trajectory = !form.draft.trajectory;
-                        }
-                        form.cancel_capture();
+                        form.toggle((command - 14) as usize);
                     }
                     continue;
                 }
@@ -1142,11 +1191,13 @@ impl Platform {
             return Ok(());
         }
         let scale = self.area.scale;
-        let left = (min.x * scale).floor() as i32 - 2;
-        let top = (min.y * scale).floor() as i32 - 2;
+        let left = ((min.x * scale).floor() as i32 - 2).max(0);
+        let top = ((min.y * scale).floor() as i32 - 2).max(0);
         let mut surface = Surface::new(
-            (max.x * scale).ceil() as i32 - left + 2,
-            (max.y * scale).ceil() as i32 - top + 2,
+            ((max.x * scale).ceil() as i32 + 2).min(self.area.rect.right - self.area.rect.left)
+                - left,
+            ((max.y * scale).ceil() as i32 + 2).min(self.area.rect.bottom - self.area.rect.top)
+                - top,
         )?;
         surface.scene(primitives, scale, Point::new(left as f32, top as f32));
         surface.present(
@@ -1155,8 +1206,12 @@ impl Platform {
             self.area.rect.top + top,
         )?;
         self.scenery_surface = Some(surface);
+        self.layer_positions[2] = Some(Point::new(
+            (self.area.rect.left + left) as f32,
+            (self.area.rect.top + top) as f32,
+        ));
         unsafe {
-            if !IsWindowVisible(self.scenery.0).as_bool() {
+            if IsIconic(self.scenery.0).as_bool() || !IsWindowVisible(self.scenery.0).as_bool() {
                 let _ = ShowWindow(self.scenery.0, SW_SHOWNOACTIVATE);
             }
             // Keep the moving sprite above scenery, without making either window topmost.
@@ -1200,7 +1255,7 @@ impl Platform {
             }
             return;
         }
-        match SettingsWindow::new(self.control.0, self.configuration) {
+        match SettingsWindow::new(self.control.0, self.configuration, self.settings_page) {
             Ok(form) => self.settings_window = Some(form),
             Err(_) => self.status("Settings unavailable"),
         }
@@ -1247,6 +1302,30 @@ impl Platform {
         }
         self.settings_window = None;
         true
+    }
+    /// Restore only the last requested layers; Hide clears their positions before native calls.
+    /// Cached pixels and positions survive Shell hiding/minimization, without replaying gameplay.
+    pub fn restore_layers(&self) -> Result<()> {
+        let surfaces = [
+            Some(self.objects_surface.as_ref().unwrap_or(&self.actor_surface)),
+            self.preview_surface.as_ref(),
+            self.scenery_surface.as_ref(),
+        ];
+        for (i, hwnd) in [self.actor.0, self.preview.0, self.scenery.0]
+            .into_iter()
+            .enumerate()
+        {
+            if let (Some(at), Some(surface)) = (self.layer_positions[i], surfaces[i]) {
+                // SAFETY: all HWNDs and surfaces are owned by this UI thread; no activation is requested.
+                unsafe {
+                    if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        surface.present(hwnd, at.x as i32, at.y as i32)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
     pub fn sync_layers(&self) {
         struct Order {
@@ -1307,7 +1386,7 @@ impl Platform {
                 MONITOR_DEFAULTTONEAREST,
             )
         };
-        self.area = Area::read(monitor)?;
+        self.area = Area::read(monitor, self.area_inset)?;
         self.reflow_panels()?;
         let size = (48.0 * self.area.scale).round() as i32;
         self.actor_surface = Surface::new(size, size)?;

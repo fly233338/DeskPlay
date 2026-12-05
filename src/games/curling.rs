@@ -11,6 +11,7 @@ pub struct Game {
     pub balls: Vec<Ball>,
     pub thrown: usize,
     pub score: u32,
+    pub low_sensitivity: bool,
     area: Bounds,
     house: Point,
     house_radius: f32,
@@ -27,20 +28,20 @@ pub struct Game {
 }
 impl Game {
     pub fn new(w: f32, h: f32) -> Self {
-        let width = (w - 80.0).min(h * 0.65).max(140.0);
         let area = Bounds {
-            left: (w - width) * 0.5,
-            right: (w + width) * 0.5,
-            top: 55.0,
-            bottom: h - 45.0,
+            left: 0.0,
+            top: 0.0,
+            right: w,
+            bottom: h,
         };
-        let radius = (width * 0.045).clamp(8.0, 22.0);
-        let house_radius = width * 0.28;
-        let house = Point::new(w * 0.5, area.top + house_radius + 15.0);
+        let radius = (h * 0.03).clamp(8.0, 22.0);
+        let house_radius = (h * 0.18).min(w * 0.16);
+        let house = Point::new(w - house_radius - 36.0, h * 0.5);
         let mut game = Self {
             balls: vec![],
             thrown: 0,
             score: 0,
+            low_sensitivity: true,
             area,
             house,
             house_radius,
@@ -60,8 +61,8 @@ impl Game {
     }
     fn spawn(&mut self) {
         let mut p = Point::new(
-            (self.area.left + self.area.right) * 0.5,
-            self.area.bottom - self.radius - 10.0,
+            self.area.left + self.radius + 36.0,
+            (self.area.top + self.area.bottom) * 0.5,
         );
         if self
             .balls
@@ -69,13 +70,13 @@ impl Game {
             .any(|b| b.live && b.p.distance(p) < self.radius * 2.1)
         {
             for n in 1..12 {
-                let x = p.x
+                let y = p.y
                     + if n % 2 == 0 { 1.0 } else { -1.0 }
                         * ((n + 1) / 2) as f32
                         * self.radius
                         * 2.1;
-                if x > self.area.left + self.radius && x < self.area.right - self.radius {
-                    let candidate = Point::new(x, p.y);
+                if y > self.area.top + self.radius && y < self.area.bottom - self.radius {
+                    let candidate = Point::new(p.x, y);
                     if self
                         .balls
                         .iter()
@@ -178,8 +179,9 @@ impl Game {
         if dt < 0.008 || dt > 0.25 {
             return Point::default();
         }
-        let mut v = Point::new((end.x - start.x) / dt * 0.65, (end.y - start.y) / dt * 0.65);
-        let limit = (2.0 * FRICTION * self.area.height() * 1.08).sqrt();
+        let gain = if self.low_sensitivity { 0.40 } else { 0.65 };
+        let mut v = Point::new((end.x - start.x) / dt * gain, (end.y - start.y) / dt * gain);
+        let limit = (2.0 * FRICTION * self.area.width() * 1.08).sqrt();
         let scale = limit / speed(v).max(limit);
         v.x *= scale;
         v.y *= scale;
@@ -194,7 +196,7 @@ impl Game {
             return;
         }
         let v = self.velocity();
-        if v.y >= -25.0 {
+        if v.x <= 25.0 {
             self.cancel();
             return;
         }
@@ -268,15 +270,7 @@ impl Game {
                         FRICTION
                     },
                 );
-                if b.live
-                    && (b.p.x < self.area.left
-                        || b.p.x > self.area.right
-                        || b.p.y < self.area.top
-                        || b.p.y > self.area.bottom)
-                {
-                    b.live = false;
-                    b.v = Point::default();
-                }
+                cushion(b, self.area, self.radius);
             }
             collide(&mut self.balls, self.radius, 0.9);
             self.sweep_time = (self.sweep_time - STEP).max(0.0);
@@ -293,7 +287,7 @@ impl Game {
         }
     }
     pub fn scenery(&self) -> Vec<Primitive> {
-        let mut out = self.area.edges();
+        let mut out = Vec::new();
         for (scale, color) in [
             (1.0, 0xff668eb7),
             (2.0 / 3.0, 0xffe0e2e5),
@@ -303,7 +297,7 @@ impl Game {
                 center: self.house,
                 radius: self.house_radius * scale,
                 color,
-                width: 3.0,
+                width: 1.5,
             });
         }
         out.push(Primitive::Circle {
@@ -313,14 +307,17 @@ impl Game {
             width: 0.0,
         });
         let text = if self.thrown == 4 && !self.flying {
-            format!("{} points · R to restart", self.score)
+            format!("{} points", self.score)
         } else if self.flying {
-            format!("{} / 4 · Sweep ahead", self.thrown)
+            format!("{} / 4", self.thrown)
         } else {
-            format!("{} / 4 · Swipe up", self.thrown + 1)
+            format!("{} / 4", self.thrown + 1)
         };
         out.push(label(
-            Point::new(self.area.left, self.area.top - 32.0),
+            Point::new(
+                self.house.x - self.house_radius,
+                self.house.y + self.house_radius + 16.0,
+            ),
             text,
         ));
         out
@@ -348,19 +345,6 @@ impl Game {
                 );
             }
         }
-        if self.aiming {
-            let p = self.balls.last().unwrap().p;
-            let v = self.velocity();
-            let speed = speed(v);
-            if speed > 0.0 {
-                out.push(Primitive::Line {
-                    from: p,
-                    to: Point::new(p.x + v.x / speed * 65.0, p.y + v.y / speed * 65.0),
-                    color: 0xffeeeeef,
-                    width: 2.0,
-                });
-            }
-        }
         if let Some(p) = self.sweep_center() {
             out.push(Primitive::Circle {
                 center: p,
@@ -376,7 +360,7 @@ impl Game {
                 } else {
                     0xff8f949b
                 },
-                width: 3.0,
+                width: 1.5,
             });
         }
         out
@@ -391,7 +375,7 @@ mod tests {
         assert!(g.begin(p));
         let t = g.samples[0].1;
         g.sample(
-            Point::new(p.x, p.y - velocity * 0.1 / 0.65),
+            Point::new(p.x + velocity * 0.1 / 0.40, p.y),
             t + Duration::from_millis(100),
         );
         g.release();
@@ -436,7 +420,7 @@ mod tests {
                 break;
             }
         }
-        assert!(b.balls[0].p.y < a.balls[0].p.y);
+        assert!(b.balls[0].p.x > a.balls[0].p.x);
     }
     #[test]
     fn sweep_requires_movement_in_front() {
@@ -456,7 +440,7 @@ mod tests {
         assert!(!g.begin(Point::new(0.0, 0.0)));
     }
     #[test]
-    fn cancel_and_downward_rejection() {
+    fn cancel_and_leftward_rejection() {
         let mut g = Game::new(1280., 720.);
         throw(&mut g, -200.);
         assert_eq!(g.thrown, 0);
@@ -468,5 +452,44 @@ mod tests {
         assert_eq!(g.thrown, 0);
         assert_eq!(g.balls[0].p, p);
         assert!(!g.moving());
+    }
+    #[test]
+    fn horizontal_sensitivity_and_four_wall_bounces() {
+        let mut g = Game::new(1280.0, 720.0);
+        assert!(g.balls[0].p.x < g.house.x);
+        let p = g.balls[0].p;
+        g.begin(p);
+        let t = g.samples[0].1;
+        g.sample(Point::new(p.x + 50.0, p.y), t + Duration::from_millis(100));
+        let low = g.velocity();
+        g.low_sensitivity = false;
+        let normal = g.velocity();
+        assert!((low.x - 200.0).abs() < 0.01);
+        assert!((normal.x - 325.0).abs() < 0.01);
+        assert!(
+            !g.objects(&[])
+                .iter()
+                .any(|p| matches!(p, Primitive::Line { .. }))
+        );
+        g.cancel();
+        let r = g.radius;
+        for (p, v) in [
+            (Point::new(r + 0.1, 360.0), Point::new(-100.0, 10.0)),
+            (Point::new(1280.0 - r - 0.1, 360.0), Point::new(100.0, 10.0)),
+            (Point::new(640.0, r + 0.1), Point::new(10.0, -100.0)),
+            (Point::new(640.0, 720.0 - r - 0.1), Point::new(10.0, 100.0)),
+        ] {
+            g.balls = vec![Ball::new(p)];
+            g.balls[0].v = v;
+            g.flying = true;
+            g.accumulator = 0.0;
+            g.update(STEP);
+            assert!(g.balls[0].live);
+            if v.x.abs() == 100.0 {
+                assert!(g.balls[0].v.x * v.x < 0.0);
+            } else {
+                assert!(g.balls[0].v.y * v.y < 0.0);
+            }
+        }
     }
 }

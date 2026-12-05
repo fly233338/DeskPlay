@@ -2,7 +2,10 @@ mod settings;
 use crate::{
     games::{basketball, curling, snooker},
     platform::windows::{DesktopVisibility, Event, Platform, decode_image},
-    shared::{Dot, Icon, Point, Primitive, settings::Settings},
+    shared::{
+        Dot, Icon, Point, Primitive,
+        settings::{SettingOption, Settings, SettingsPage},
+    },
 };
 use std::{sync::Arc, time::Instant};
 
@@ -25,6 +28,23 @@ impl Selection {
             _ => Self::Curling,
         }
     }
+    fn settings_page(self) -> SettingsPage {
+        use SettingOption::*;
+        match self {
+            Self::Basketball => SettingsPage {
+                title: "Basketball",
+                options: &[BasketballObject, BasketballAim],
+            },
+            Self::Snooker => SettingsPage {
+                title: "Snooker",
+                options: &[SnookerAim, SnookerPenalty],
+            },
+            Self::Curling => SettingsPage {
+                title: "Curling",
+                options: &[CurlingSensitivity],
+            },
+        }
+    }
     fn title(self) -> (&'static str, &'static str) {
         match self {
             Self::Basketball => ("Basketball", "Take a shot."),
@@ -44,6 +64,16 @@ impl Game {
             Selection::Basketball => Self::Basketball(basketball::Game::new(w, h)),
             Selection::Snooker => Self::Snooker(snooker::Game::new(w, h)),
             Selection::Curling => Self::Curling(curling::Game::new(w, h)),
+        }
+    }
+    fn configure(&mut self, settings: Settings) {
+        match self {
+            Self::Basketball(_) => {}
+            Self::Snooker(g) => {
+                g.aim_line = settings.snooker_trajectory;
+                g.foul_penalty = settings.snooker_penalty;
+            }
+            Self::Curling(g) => g.low_sensitivity = settings.curling_low,
         }
     }
     fn moving(&self) -> bool {
@@ -214,6 +244,7 @@ impl App {
 pub fn run() -> windows::core::Result<()> {
     let configuration = settings::load();
     let mut platform = Platform::new(configuration)?;
+    platform.settings_page(Selection::Basketball.settings_page());
     let (w, h) = platform.dimensions();
     let mut app = App {
         selection: Selection::Basketball,
@@ -241,6 +272,12 @@ pub fn run() -> windows::core::Result<()> {
                 app.hide(&mut platform);
                 app.selection = app.selection.cycle(direction);
                 app.artwork = None;
+                platform.settings_page(app.selection.settings_page());
+                platform.set_area_inset(if app.selection == Selection::Basketball {
+                    16.0
+                } else {
+                    0.0
+                })?;
                 let (w, h) = platform.dimensions();
                 app.game = Game::new(app.selection, w, h);
                 app.invalidate();
@@ -392,12 +429,14 @@ pub fn run() -> windows::core::Result<()> {
                 }
             }
         }
+        app.game.configure(app.configuration);
         platform.animate(app.active && !app.suspended && app.game.moving())?;
         if app.active && !app.suspended {
             if redraw {
                 app.render(&mut platform)?;
             }
             if restack {
+                platform.restore_layers()?;
                 platform.sync_layers();
             }
         }
