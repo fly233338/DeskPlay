@@ -115,6 +115,44 @@ impl Game {
     pub fn feedback(&self) -> bool {
         self.scored_at.is_some()
     }
+    pub fn movable_icons(&self) -> Vec<crate::shared::placement::MovableIcon> {
+        if self.phase != Phase::Ready {
+            return vec![];
+        }
+        vec![crate::shared::placement::MovableIcon {
+            id: 0,
+            center: self.position,
+            radius: RADIUS,
+        }]
+    }
+    pub fn place_icon(&mut self, id: usize, point: Point) -> bool {
+        if id != 0 || self.phase != Phase::Ready {
+            return false;
+        }
+        let p = Point::new(
+            point.x.clamp(RADIUS, self.width - RADIUS),
+            point.y.clamp(RADIUS, self.height - RADIUS),
+        );
+        let (a, b) = self.hoop.board();
+        let closest = Point::new(p.x.clamp(a.x, b.x), p.y.clamp(a.y, b.y));
+        if p.distance(closest) < RADIUS
+            || [self.hoop.left(), self.hoop.right()]
+                .iter()
+                .any(|&rim| p.distance(rim) < RADIUS + physics::RIM_RADIUS)
+        {
+            return false;
+        }
+        self.restore_icon(0, p);
+        true
+    }
+    pub fn restore_icon(&mut self, id: usize, p: Point) {
+        if id == 0 && self.phase == Phase::Ready {
+            self.origin = p;
+            self.position = p;
+            self.aim = p;
+            self.drag_start = p;
+        }
+    }
     pub fn begin(&mut self, point: Point) -> bool {
         if self.phase != Phase::Ready || point.distance(self.origin) > RADIUS {
             return false;

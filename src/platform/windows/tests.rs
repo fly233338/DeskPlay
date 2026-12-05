@@ -402,6 +402,64 @@ fn native_lifecycle_and_measurements() {
     assert!(matches!(platform.pending_event(), Some(Event::Hide)));
     pump();
     while platform.pending_event().is_some() {}
+    unsafe {
+        SendMessageW(
+            platform.actor.0,
+            WM_LBUTTONDBLCLK,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        );
+    }
+    assert!(matches!(
+        platform.pending_event(),
+        Some(Event::DoubleDown(_))
+    ));
+    let anchor = Point::new(24.0, 300.0);
+    assert!(platform.capture_relative(anchor));
+    pump();
+    while platform.pending_event().is_some() {}
+    // Discard any real pointer motion delivered while draining capture notifications.
+    platform
+        .relative_mouse
+        .borrow_mut()
+        .as_mut()
+        .unwrap()
+        .position = anchor;
+    enqueue(NativeEvent::RawMotion(input::Motion::Relative(Point::new(
+        -100.0 * platform.area.scale,
+        0.0,
+    ))));
+    enqueue(NativeEvent::RawMotion(input::Motion::Relative(Point::new(
+        -100.0 * platform.area.scale,
+        0.0,
+    ))));
+    let Some(Event::Move(virtual_pointer)) = platform.pending_event() else {
+        panic!("relative movement missing")
+    };
+    assert_eq!(virtual_pointer, Point::new(-176.0, 300.0));
+    // A clamped legacy cursor update must not overwrite the unbounded drag on button release.
+    enqueue(NativeEvent::Mouse(
+        WM_MOUSEMOVE,
+        POINT {
+            x: platform.area.rect.left,
+            y: platform.area.rect.top,
+        },
+    ));
+    enqueue(NativeEvent::Mouse(
+        WM_LBUTTONUP,
+        POINT {
+            x: platform.area.rect.left,
+            y: platform.area.rect.top,
+        },
+    ));
+    enqueue(NativeEvent::RawMotion(input::Motion::Relative(Point::new(
+        100.0, 0.0,
+    ))));
+    assert!(matches!(platform.pending_event(),Some(Event::Up(p)) if p==virtual_pointer));
+    platform.release_capture();
+    assert!(platform.relative_mouse.borrow().is_none());
+    pump();
+    while platform.pending_event().is_some() {}
     request_tray_menu();
     request_tray_menu();
     assert_eq!(

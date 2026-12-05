@@ -4,7 +4,7 @@ pub const RADIUS: f32 = 24.0;
 pub const GRAVITY: f32 = 800.0;
 pub const MAX_SPEED: f32 = 900.0;
 pub const STEP: f32 = 1.0 / 120.0;
-const RIM_RADIUS: f32 = 4.0;
+pub(super) const RIM_RADIUS: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hoop {

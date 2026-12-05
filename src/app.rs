@@ -5,6 +5,7 @@ use crate::{
     platform::windows::{DesktopVisibility, Event, Platform},
     shared::{
         Icon, Point,
+        placement::{MovableIcon, Placement},
         settings::{SettingOption, Settings, SettingsPage},
     },
 };
@@ -88,6 +89,30 @@ impl Game {
             Self::Curling(g) => g.moving(),
         }
     }
+    fn movable_icons(&self) -> Option<Vec<MovableIcon>> {
+        match self {
+            Self::Basketball(g) => Some(g.game.movable_icons()),
+            Self::Snooker(g) => Some(g.movable_icons()),
+            Self::Curling(_) => None,
+        }
+    }
+    fn place_icon(&mut self, id: usize, p: Point) -> bool {
+        match self {
+            Self::Basketball(g) => g.game.place_icon(id, p),
+            Self::Snooker(g) => g.place_icon(id, p),
+            Self::Curling(_) => false,
+        }
+    }
+    fn restore_icon(&mut self, id: usize, p: Point) {
+        match self {
+            Self::Basketball(g) => g.game.restore_icon(id, p),
+            Self::Snooker(g) => g.restore_icon(id, p),
+            Self::Curling(_) => {}
+        }
+    }
+    fn relative_aim(&self) -> bool {
+        matches!(self, Self::Snooker(_))
+    }
     fn begin(&mut self, p: Point) -> bool {
         match self {
             Self::Basketball(g) => g.game.begin(p),
@@ -167,9 +192,32 @@ struct App {
     configuration: Settings,
     icons: Vec<Arc<Icon>>,
     scene_dirty: bool,
+    placement: Option<Placement>,
 }
 impl App {
+    fn cancel_placement(&mut self) -> bool {
+        if let Some(drag) = self.placement.take() {
+            self.game.restore_icon(drag.id, drag.original);
+            true
+        } else {
+            false
+        }
+    }
+    fn begin_input(&mut self, p: Point, platform: &mut Platform) {
+        if self.game.begin(p) {
+            if self.game.relative_aim() {
+                if !platform.capture_relative(p) {
+                    self.game.cancel();
+                    platform.release_capture();
+                    platform.status("Mouse input unavailable");
+                }
+            } else {
+                platform.capture();
+            }
+        }
+    }
     fn hide(&mut self, platform: &mut Platform) {
+        self.cancel_placement();
         self.starting = false;
         self.active = false;
         self.game.hide();
@@ -221,6 +269,7 @@ pub fn run() -> windows::core::Result<()> {
         configuration,
         icons: vec![],
         scene_dirty: true,
+        placement: None,
     };
     let mut last_tick = Instant::now();
     loop {
@@ -275,6 +324,7 @@ pub fn run() -> windows::core::Result<()> {
             }
             Event::Foreground if app.active && !app.suspended => {
                 if !platform.desktop_available() {
+                    app.cancel_placement();
                     app.game.cancel();
                     platform.release_capture();
                     redraw = true;
@@ -285,6 +335,7 @@ pub fn run() -> windows::core::Result<()> {
                 app.suspended = suspended;
                 app.starting = false;
                 if suspended {
+                    app.cancel_placement();
                     app.game.hide();
                     platform.hide();
                     app.desktop = None;
@@ -309,6 +360,9 @@ pub fn run() -> windows::core::Result<()> {
                 platform.status("Ready");
             }
             Event::Environment => {
+                app.cancel_placement();
+                app.game.cancel();
+                platform.release_capture();
                 platform.refresh_geometry()?;
                 let (w, h) = platform.dimensions();
                 if app.game.dimensions() != (w, h) {
@@ -328,31 +382,54 @@ pub fn run() -> windows::core::Result<()> {
                 }
             }
             Event::Restart => {
+                app.cancel_placement();
                 app.game.restart();
                 platform.release_capture();
                 app.invalidate();
                 redraw = true;
             }
-            Event::Down(p) if app.active && !app.suspended => {
-                if app.game.begin(p) {
-                    platform.capture();
+            Event::DoubleDown(p) if app.active && !app.suspended => {
+                app.cancel_placement();
+                app.game.cancel();
+                platform.release_capture();
+                if let Some(icons) = app.game.movable_icons() {
+                    app.placement = Placement::begin(&icons, p);
+                    if app.placement.is_some() {
+                        platform.capture();
+                    }
+                } else {
+                    app.begin_input(p, &mut platform);
                 }
                 app.scene_dirty = true;
                 redraw = true;
             }
+            Event::Down(p) if app.active && !app.suspended => {
+                app.cancel_placement();
+                app.begin_input(p, &mut platform);
+                app.scene_dirty = true;
+                redraw = true;
+            }
             Event::Move(p) if app.active && !app.suspended => {
-                redraw = app.game.aim(p);
+                redraw = if let Some(drag) = &app.placement {
+                    app.game.place_icon(drag.id, drag.position(p))
+                } else {
+                    app.game.aim(p)
+                };
             }
             Event::Up(p) if app.active && !app.suspended => {
-                app.game.aim(p);
-                app.game.release();
+                if let Some(drag) = app.placement.take() {
+                    app.game.place_icon(drag.id, drag.position(p));
+                } else {
+                    app.game.aim(p);
+                    app.game.release();
+                }
                 app.scene_dirty = true;
                 platform.release_capture();
                 last_tick = Instant::now();
                 redraw = true;
             }
             Event::Cancel => {
-                if app.game.cancel() {
+                if app.cancel_placement() | app.game.cancel() {
                     redraw = true;
                 }
                 platform.release_capture();
@@ -470,6 +547,46 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn shared_placement_can_commit_cancel_and_opt_out() {
+        for selected in [Selection::Basketball, Selection::Snooker] {
+            let mut game = Game::new(selected, 1280.0, 720.0);
+            let icons = game.movable_icons().unwrap();
+            let icon = icons[0];
+            let drag =
+                Placement::begin(&icons, Point::new(icon.center.x + 5.0, icon.center.y + 3.0))
+                    .unwrap();
+            let target = drag.position(Point::new(605.0, 603.0));
+            assert!(game.place_icon(drag.id, target));
+            assert_eq!(
+                game.movable_icons()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i.id == drag.id)
+                    .unwrap()
+                    .center,
+                target
+            );
+            game.restore_icon(drag.id, drag.original);
+            assert_eq!(
+                game.movable_icons()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i.id == drag.id)
+                    .unwrap()
+                    .center,
+                icon.center
+            );
+            assert!(game.place_icon(drag.id, target));
+            assert!(game.begin(target));
+            game.aim(Point::new(target.x - 80.0, target.y));
+            game.release();
+            assert!(game.moving());
+            assert!(game.movable_icons().unwrap().is_empty());
+        }
+        let game = Game::new(Selection::Curling, 1280.0, 720.0);
+        assert!(game.movable_icons().is_none());
     }
     #[test]
     fn export_snooker_preview() {

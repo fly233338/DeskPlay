@@ -138,6 +138,49 @@ impl Game {
         self.aiming = false;
         was
     }
+    pub fn movable_icons(&self) -> Vec<crate::shared::placement::MovableIcon> {
+        if self.moving() || self.aiming {
+            return vec![];
+        }
+        self.balls
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.live)
+            .map(|(id, b)| crate::shared::placement::MovableIcon {
+                id,
+                center: b.p,
+                radius: self.radius,
+            })
+            .collect()
+    }
+    pub fn place_icon(&mut self, id: usize, point: Point) -> bool {
+        if self.moving() || self.aiming || self.balls.get(id).is_none_or(|b| !b.live) {
+            return false;
+        }
+        let r = self.radius;
+        let p = Point::new(
+            point.x.clamp(self.area.left + r, self.area.right - r),
+            point.y.clamp(self.area.top + r, self.area.bottom - r),
+        );
+        if !self.vacant(p, id)
+            || self
+                .pockets()
+                .iter()
+                .any(|&hole| p.distance(hole) <= 2.0 * r)
+        {
+            return false;
+        }
+        self.restore_icon(id, p);
+        true
+    }
+    pub fn restore_icon(&mut self, id: usize, p: Point) {
+        if !self.moving()
+            && let Some(ball) = self.balls.get_mut(id)
+        {
+            ball.p = p;
+            ball.v = Point::default();
+        }
+    }
     pub fn begin(&mut self, p: Point) -> bool {
         if self.moving() || self.target == Target::Done {
             return false;
@@ -751,5 +794,30 @@ mod tests {
         g.preview(&mut high);
         assert!(endpoint(&high) > endpoint(&medium) + 100.0);
         assert!(endpoint(&high) <= 850.0 + 400.0);
+    }
+    #[test]
+    fn placement_preserves_rules_and_edge_aim_reaches_full_power() {
+        let mut g = Game::new(1280.0, 720.0);
+        g.score = 8;
+        let target = g.target;
+        let original = g.balls[1].p;
+        assert!(!g.place_icon(1, g.balls[2].p));
+        assert_eq!(g.balls[1].p, original);
+        assert!(!g.place_icon(1, Point::new(0.0, 0.0)));
+        assert!(g.place_icon(1, Point::new(600.0, 600.0)));
+        assert_eq!(g.score, 8);
+        assert_eq!(g.target, target);
+        for (at, delta) in [
+            (Point::new(g.radius, 300.0), Point::new(-112.0, 0.0)),
+            (Point::new(1280.0 - g.radius, 300.0), Point::new(112.0, 0.0)),
+            (Point::new(500.0, g.radius), Point::new(0.0, -112.0)),
+            (Point::new(500.0, 720.0 - g.radius), Point::new(0.0, 112.0)),
+        ] {
+            g.cancel();
+            assert!(g.place_icon(0, at));
+            assert!(g.begin(at));
+            g.aim(Point::new(at.x + delta.x, at.y + delta.y));
+            assert!((speed(g.velocity()) - 700.0).abs() < 0.01);
+        }
     }
 }

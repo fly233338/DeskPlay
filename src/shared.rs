@@ -1,3 +1,4 @@
+pub mod placement;
 pub mod settings;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {

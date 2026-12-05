@@ -6,6 +6,7 @@ pub use files::{data_file, write_file};
 mod instance;
 pub use instance::{Instance, notify_existing};
 mod images;
+mod input;
 mod panel;
 mod renderer;
 mod settings_window;
@@ -54,6 +55,7 @@ pub enum Event {
     Toggle,
     Hide,
     Down(Point),
+    DoubleDown(Point),
     Move(Point),
     Up(Point),
     Cancel,
@@ -74,6 +76,7 @@ enum NativeEvent {
     Toggle,
     Hide,
     Mouse(u32, POINT),
+    RawMotion(input::Motion),
     Cancel,
     Tick,
     Foreground,
@@ -220,7 +223,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             enqueue(NativeEvent::Restart);
         }
         WM_HOTKEY if wp.0 == 1 || wp.0 == 2 => enqueue(NativeEvent::Toggle),
-        WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+        WM_INPUT => {
+            if let Some(motion) = input::read(lp) {
+                enqueue(NativeEvent::RawMotion(motion));
+            }
+            // DefWindowProc releases the foreground raw-input packet's native resources.
+            return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_LBUTTONUP if is_layer => {
             let mut point = POINT {
                 x: lp.0 as u16 as i16 as i32,
                 y: (lp.0 >> 16) as u16 as i16 as i32,
@@ -426,6 +436,7 @@ pub struct Platform {
     timer: bool,
     actor_uploaded: bool,
     actor_clip: Option<RECT>,
+    relative_mouse: RefCell<Option<input::RelativeMouse>>,
     layer_positions: [Option<Point>; 3],
 }
 
@@ -522,6 +533,7 @@ impl Platform {
             SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
             let instance = GetModuleHandleW(None)?;
             let class = WNDCLASSW {
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance.into(),
                 lpszClassName: w!("DeskPlayWindow"),
@@ -720,6 +732,7 @@ impl Platform {
                 timer: false,
                 actor_uploaded: false,
                 actor_clip: None,
+                relative_mouse: RefCell::new(None),
                 layer_positions: [None; 3],
             };
             if show_panel {
@@ -927,7 +940,19 @@ impl Platform {
             let _ = SetFocus(Some(self.actor.0));
         }
     }
+    pub fn capture_relative(&self, point: Point) -> bool {
+        self.relative_mouse.borrow_mut().take();
+        match input::RelativeMouse::new(self.actor.0, point) {
+            Ok(mouse) => {
+                self.relative_mouse.replace(Some(mouse));
+                self.capture();
+                true
+            }
+            Err(_) => false,
+        }
+    }
     pub fn release_capture(&self) {
+        self.relative_mouse.borrow_mut().take();
         unsafe {
             if GetCapture() == self.actor.0 {
                 let _ = ReleaseCapture();
@@ -1116,6 +1141,24 @@ impl Platform {
                 }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
+                if message.message == WM_INPUT && self.relative_mouse.borrow().is_some() {
+                    // Batch motion without bypassing button, hotkey or cancellation messages.
+                    // Wake messages carry no action; draining them avoids one render per raw packet.
+                    for _ in 0..64 {
+                        let mut next = MSG::default();
+                        if !PeekMessageW(&mut next, None, 0, 0, PM_NOREMOVE).as_bool() {
+                            break;
+                        }
+                        let motion = next.hwnd == self.actor.0
+                            && matches!(next.message, WM_INPUT | WM_MOUSEMOVE);
+                        let wake = next.hwnd == self.control.0 && next.message == EVENTS_READY;
+                        if !motion && !wake {
+                            break;
+                        }
+                        let _ = PeekMessageW(&mut next, None, 0, 0, PM_REMOVE);
+                        DispatchMessageW(&next);
+                    }
+                }
             }
         }
     }
@@ -1240,12 +1283,59 @@ impl Platform {
                     }
                     Err(_) => continue,
                 },
+                NativeEvent::RawMotion(motion) => {
+                    if self.relative_mouse.borrow().is_none() {
+                        continue;
+                    }
+                    match motion {
+                        input::Motion::Relative(mut delta) => {
+                            EVENTS.with_borrow_mut(|queue| {
+                                loop {
+                                    match queue.front() {
+                                        Some(NativeEvent::RawMotion(input::Motion::Relative(
+                                            p,
+                                        ))) => {
+                                            delta.x += p.x;
+                                            delta.y += p.y;
+                                            queue.pop_front();
+                                        }
+                                        Some(NativeEvent::Mouse(WM_MOUSEMOVE, _)) => {
+                                            queue.pop_front();
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                            });
+                            let position = self
+                                .relative_mouse
+                                .borrow_mut()
+                                .as_mut()
+                                .map(|mouse| mouse.advance(delta, self.area.scale));
+                            if let Some(p) = position {
+                                return Some(Event::Move(p));
+                            }
+                        }
+                        input::Motion::Absolute => {
+                            self.relative_mouse.borrow_mut().take();
+                        }
+                    }
+                    continue;
+                }
                 NativeEvent::Mouse(message, p) => {
-                    let point = Point::new(
+                    let mut point = Point::new(
                         (p.x - self.area.rect.left) as f32 / self.area.scale,
                         (p.y - self.area.rect.top) as f32 / self.area.scale,
                     );
+                    if let Some(mouse) = self.relative_mouse.borrow().as_ref() {
+                        if message == WM_MOUSEMOVE {
+                            continue;
+                        }
+                        if message == WM_LBUTTONUP {
+                            point = mouse.position;
+                        }
+                    }
                     match message {
+                        WM_LBUTTONDBLCLK => Event::DoubleDown(point),
                         WM_LBUTTONDOWN => Event::Down(point),
                         WM_LBUTTONUP => Event::Up(point),
                         _ => Event::Move(point),

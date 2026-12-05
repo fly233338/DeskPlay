@@ -87,3 +87,8 @@ Offline previews are under target/ and are not shipped or committed.
    from observed gameplay; verify hiding, taskbar access and remaining composition behavior.
 2. Refine the implemented tray/settings and desktop layer behavior based on interactive feedback.
 3. Add restrained streak/high-score/net feedback. Audio and localization stay later. Snooker and Curling use the shared application lifecycle.
+
+
+## Manual placement
+
+The waiting ball participates in shared virtual-icon placement: double-click, hold the second press and drag, then release. The new location becomes this ball's throw origin without clearing score or launching a shot. The ball stays inside the work area and outside the rim/backboard colliders. An interrupted drag returns to its original location. Flight disables placement; normal completed shots still choose the next random origin. Hoop artwork and real desktop item positions are unchanged.
