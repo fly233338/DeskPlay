@@ -194,6 +194,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
         },
         WM_COMMAND => {
             let id = (wp.0 & 0xffff) as u16;
+            if is_control && id == 104 {
+                request_quit();
+                return LRESULT(0);
+            }
             enqueue(NativeEvent::Command(if is_settings && id == 1 {
                 11
             } else if is_settings && id == 2 {

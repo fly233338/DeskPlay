@@ -27,7 +27,7 @@ See [desktop controls](../desktop_controls.md) for the tray, settings and curren
 ## Ownership and rendering
 
 The game owns physics, hoop geometry, origins and score. The application owns activation,
-icon selection and refresh coordination. The Windows platform consumes only shared points,
+icon selection and refresh coordination. A basketball-specific application session owns its decoded artwork, trajectory buffer and sprite/scene caches, releasing them when the game is replaced. The Windows platform consumes only shared points,
 images, dots and text, without importing game types.
 
 The transparent, click-through scenery window is updated only for geometry/score/feedback changes.

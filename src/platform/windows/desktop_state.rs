@@ -134,6 +134,19 @@ fn recover_at(path: &Path, current: impl FnOnce() -> Result<Snapshot>) -> Result
     restore(path, record, current()?)
 }
 
+fn recovery_path() -> Result<PathBuf> {
+    let mut session = 0;
+    // SAFETY: this query writes one session ID for the current process.
+    unsafe {
+        windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+            GetCurrentProcessId(),
+            &mut session,
+        )?;
+    }
+    // Match the Local\ mutex scope: separate Windows sessions must not share recovery ownership.
+    files::data_file(&format!("desktop-recovery-{session}.ini")).map_err(io_error)
+}
+
 /// Durable ownership accompanies the temporary hide; no background recovery process is used.
 pub struct DesktopVisibility {
     record: Option<Record>,
@@ -141,13 +154,10 @@ pub struct DesktopVisibility {
 }
 impl DesktopVisibility {
     pub fn recover() -> Result<()> {
-        recover_at(
-            &files::data_file("desktop-recovery.ini").map_err(io_error)?,
-            Snapshot::current,
-        )
+        recover_at(&recovery_path()?, Snapshot::current)
     }
     pub fn acquire() -> Result<Self> {
-        let path = files::data_file("desktop-recovery.ini").map_err(io_error)?;
+        let path = recovery_path()?;
         recover_at(&path, Snapshot::current)?;
         Self::acquire_view(path, Snapshot::current()?)
     }

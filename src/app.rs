@@ -1,12 +1,14 @@
+mod basketball_session;
 mod settings;
 use crate::{
     games::{basketball, curling, snooker},
-    platform::windows::{DesktopVisibility, Event, Platform, decode_image},
+    platform::windows::{DesktopVisibility, Event, Platform},
     shared::{
-        Dot, Icon, Point, Primitive,
+        Icon, Point,
         settings::{SettingOption, Settings, SettingsPage},
     },
 };
+use basketball_session::BasketballSession;
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,17 +18,10 @@ enum Selection {
     Curling,
 }
 impl Selection {
+    const ALL: &'static [Self] = &[Self::Basketball, Self::Snooker, Self::Curling];
     fn cycle(self, direction: i32) -> Self {
-        let index = match self {
-            Self::Basketball => 0,
-            Self::Snooker => 1,
-            Self::Curling => 2,
-        };
-        match (index + direction).rem_euclid(3) {
-            0 => Self::Basketball,
-            1 => Self::Snooker,
-            _ => Self::Curling,
-        }
+        let index = Self::ALL.iter().position(|&game| game == self).unwrap() as i32;
+        Self::ALL[(index + direction).rem_euclid(Self::ALL.len() as i32) as usize]
     }
     fn settings_page(self) -> SettingsPage {
         use SettingOption::*;
@@ -54,16 +49,26 @@ impl Selection {
     }
 }
 enum Game {
-    Basketball(basketball::Game),
+    Basketball(BasketballSession),
     Snooker(snooker::Game),
     Curling(curling::Game),
 }
 impl Game {
     fn new(selected: Selection, w: f32, h: f32) -> Self {
         match selected {
-            Selection::Basketball => Self::Basketball(basketball::Game::new(w, h)),
+            Selection::Basketball => Self::Basketball(BasketballSession::new(w, h)),
             Selection::Snooker => Self::Snooker(snooker::Game::new(w, h)),
             Selection::Curling => Self::Curling(curling::Game::new(w, h)),
+        }
+    }
+    fn invalidate(&mut self) {
+        if let Self::Basketball(session) = self {
+            session.invalidate();
+        }
+    }
+    fn settings_changed(&mut self) {
+        if let Self::Basketball(session) = self {
+            session.settings_changed();
         }
     }
     fn configure(&mut self, settings: Settings) {
@@ -78,14 +83,14 @@ impl Game {
     }
     fn moving(&self) -> bool {
         match self {
-            Self::Basketball(g) => g.phase == basketball::Phase::Flying,
+            Self::Basketball(g) => g.game.phase == basketball::Phase::Flying,
             Self::Snooker(g) => g.moving(),
             Self::Curling(g) => g.moving(),
         }
     }
     fn begin(&mut self, p: Point) -> bool {
         match self {
-            Self::Basketball(g) => g.begin(p),
+            Self::Basketball(g) => g.game.begin(p),
             Self::Snooker(g) => g.begin(p),
             Self::Curling(g) => g.begin(p),
         }
@@ -93,8 +98,8 @@ impl Game {
     fn aim(&mut self, p: Point) -> bool {
         match self {
             Self::Basketball(g) => {
-                let aiming = g.phase == basketball::Phase::Aiming;
-                g.aim(p);
+                let aiming = g.game.phase == basketball::Phase::Aiming;
+                g.game.aim(p);
                 aiming
             }
             Self::Snooker(g) => g.aim(p),
@@ -103,49 +108,49 @@ impl Game {
     }
     fn release(&mut self) {
         match self {
-            Self::Basketball(g) => g.release(),
+            Self::Basketball(g) => g.game.release(),
             Self::Snooker(g) => g.release(),
             Self::Curling(g) => g.release(),
         }
     }
     fn cancel(&mut self) -> bool {
         match self {
-            Self::Basketball(g) => g.cancel_aim(),
+            Self::Basketball(g) => g.game.cancel_aim(),
             Self::Snooker(g) => g.cancel(),
             Self::Curling(g) => g.cancel(),
         }
     }
     fn hide(&mut self) {
         match self {
-            Self::Basketball(g) => g.reset(),
+            Self::Basketball(g) => g.game.reset(),
             Self::Snooker(g) => g.hide(),
             Self::Curling(g) => g.hide(),
         }
     }
     fn restart(&mut self) {
         match self {
-            Self::Basketball(g) => g.restart(),
+            Self::Basketball(g) => g.game.restart(),
             Self::Snooker(g) => g.restart(),
             Self::Curling(g) => g.restart(),
         }
     }
     fn update(&mut self, dt: f32) {
         match self {
-            Self::Basketball(g) => g.update(dt),
+            Self::Basketball(g) => g.game.update(dt),
             Self::Snooker(g) => g.update(dt),
             Self::Curling(g) => g.update(dt),
         }
     }
     fn resize(&mut self, w: f32, h: f32) {
         match self {
-            Self::Basketball(g) => g.resize(w, h),
+            Self::Basketball(g) => g.game.resize(w, h),
             Self::Snooker(g) => g.resize(w, h),
             Self::Curling(g) => g.resize(w, h),
         }
     }
     fn dimensions(&self) -> (f32, f32) {
         match self {
-            Self::Basketball(g) => g.dimensions(),
+            Self::Basketball(g) => g.game.dimensions(),
             Self::Snooker(g) => g.dimensions(),
             Self::Curling(g) => g.dimensions(),
         }
@@ -161,10 +166,6 @@ struct App {
     desktop: Option<DesktopVisibility>,
     configuration: Settings,
     icons: Vec<Arc<Icon>>,
-    artwork: Option<(Arc<Icon>, Arc<Icon>)>,
-    dots: Vec<Dot>,
-    sprite_shot: Option<u64>,
-    scene_key: Option<(u32, bool)>,
     scene_dirty: bool,
 }
 impl App {
@@ -176,53 +177,13 @@ impl App {
         self.desktop = None;
     }
     fn invalidate(&mut self) {
-        self.sprite_shot = None;
-        self.scene_key = None;
+        self.game.invalidate();
         self.scene_dirty = true;
     }
     fn render(&mut self, platform: &mut Platform) -> windows::core::Result<()> {
         match &mut self.game {
-            Game::Basketball(g) => {
-                if self.artwork.is_none() {
-                    self.artwork = Some((
-                        Arc::new(decode_image(include_bytes!(
-                            "../assets/basketball/basketball.png"
-                        ))?),
-                        Arc::new(decode_image(include_bytes!(
-                            "../assets/basketball/hoop.png"
-                        ))?),
-                    ));
-                }
-                let (ball, hoop) = self.artwork.as_ref().unwrap();
-                if self.sprite_shot != Some(g.shot_id) {
-                    let icon = if self.configuration.basketball || self.icons.is_empty() {
-                        ball
-                    } else {
-                        &self.icons[(g.shot_id as usize - 1) % self.icons.len()]
-                    };
-                    platform.set_icon(Some(icon));
-                    self.sprite_shot = Some(g.shot_id);
-                }
-                let key = (g.score, g.feedback());
-                if self.scene_key != Some(key) {
-                    let mut scene = g.scenery();
-                    let (at, size) = g.sprite_bounds();
-                    scene.insert(
-                        0,
-                        Primitive::Image {
-                            at,
-                            size,
-                            image: hoop.clone(),
-                        },
-                    );
-                    platform.set_scene(&scene)?;
-                    self.scene_key = Some(key);
-                }
-                self.dots.clear();
-                if self.configuration.trajectory {
-                    g.trajectory(&mut self.dots);
-                }
-                platform.draw(g.position, basketball::RADIUS, &self.dots)?;
+            Game::Basketball(session) => {
+                session.render(platform, self.configuration, &self.icons)?
             }
             Game::Snooker(g) => {
                 if self.scene_dirty {
@@ -259,10 +220,6 @@ pub fn run() -> windows::core::Result<()> {
         desktop: None,
         configuration,
         icons: vec![],
-        artwork: None,
-        dots: vec![],
-        sprite_shot: None,
-        scene_key: None,
         scene_dirty: true,
     };
     let mut last_tick = Instant::now();
@@ -275,7 +232,6 @@ pub fn run() -> windows::core::Result<()> {
             Event::SelectGame(direction) => {
                 app.hide(&mut platform);
                 app.selection = app.selection.cycle(direction);
-                app.artwork = None;
                 platform.settings_page(app.selection.settings_page());
                 platform.set_area_inset(if app.selection == Selection::Basketball {
                     16.0
@@ -367,9 +323,7 @@ pub fn run() -> windows::core::Result<()> {
             Event::SaveSettings(candidate) => {
                 if platform.save_settings(candidate, || settings::save(candidate)) {
                     app.configuration = candidate;
-                    if !app.game.moving() {
-                        app.sprite_shot = None;
-                    }
+                    app.game.settings_changed();
                     redraw = true;
                 }
             }
@@ -458,6 +412,10 @@ mod tests {
     use super::*;
     #[test]
     fn switching_and_interrupted_shot() {
+        for (i, &game) in Selection::ALL.iter().enumerate() {
+            assert!(game.cycle(1) == Selection::ALL[(i + 1) % Selection::ALL.len()]);
+            assert!(game.cycle(1).cycle(-1) == game);
+        }
         let selected = Selection::Basketball.cycle(1);
         assert!(selected == Selection::Snooker);
         let mut g = Game::new(selected, 1280., 720.);

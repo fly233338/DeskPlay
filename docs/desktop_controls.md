@@ -122,3 +122,16 @@ First-batch validation: 30 ordinary tests and Clippy passed. A supervised child-
 Settings now use the same same-directory temporary-write, flush and native replacement path as recovery records. Failed partial writes and replacement blocked by a held file handle leave the old contents intact; native hotkey/save rollback remains unchanged. There are no backup rotations or retry loops.
 
 An empty or fully off-work-area scene clears its bitmap, native visibility and requested layer position. Recovery notifications therefore cannot restore obsolete pixels. Native checks cover empty scenes and scenes wholly beyond either side of the work area, followed by a normal scene redraw. The targeted save-failure tests and native lifecycle checks passed; no game rules or settings schema changed.
+
+
+## Stability pass: game session boundaries
+
+Selection cycles through one fixed game list and its length. The concrete game enum remains; no Game trait, dynamic registry or plugin system is introduced. Basketball artwork, trajectory data and drawing cache keys now belong to its own application session, not the shared App state. App coordinates selection, settings, desktop lifecycle and shared icon resources. Game physics remains independent of Windows.
+
+All 30 ordinary tests and Clippy passed after this move, including selection cycling, gameplay, settings isolation and the existing hide/restart cases. Release native checks also passed: Shell reads, real desktop visibility restoration, supervised crash/restart recovery, and the owned-window lifecycle suite. The ignored subprocess entry is a test helper, not an additional independent acceptance scenario.
+
+Final stability measurements (Windows 10, current 150% DPI environment): release EXE 502,272 bytes (490.5 KiB). Two near-simultaneous launches left exactly one live application process; the normal `--exit` path was also exercised during replacement. After three seconds warm-up, the running release used 14.69 MiB working set / 4.60 MiB private memory and 0.000 measured CPU seconds over the following five seconds. These are short idle samples, not gameplay/frame-rate guarantees.
+
+The final native lifecycle run retained GDI 44 → 44 and USER 15 → 15 over 100 offscreen cycles, with 0.000 CPU seconds during a two-second hidden sample. Hide API paths measured 7.851 / 3.231 ms; 120 unpaced synthetic 22-circle frames took 680.433 ms wall / 0.640625 CPU seconds. No measured resource growth appeared in that bounded run. Recovery records are separated by Windows session ID to match the named-mutex scope; concurrent different-session UI behavior is not claimed tested.
+
+The computer-use helper was attempted again and returned app-server OS error 3. Physical Win+D/Alt+Tab, lock/unlock, real Explorer restart, Windows 11, other DPI values and multiple displays remain unverified. No simulated message test is reported as a completed interactive acceptance test. The release lives at the single project-root `DeskPlay.exe` entry; package-scoped Cargo cleanup removed intermediate DeskPlay executables after validation. Dependency caches and offline preview files remain. No new crate, game, setting, CI workflow or publication material was added; the existing windows crate additionally enables its Security API feature for the native mutex.

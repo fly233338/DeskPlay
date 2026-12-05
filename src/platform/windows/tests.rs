@@ -438,6 +438,19 @@ fn native_lifecycle_and_measurements() {
         matches!(platform.pending_event(), Some(Event::Quit)),
         "exit must precede queued panel/menu actions even during shortcut capture"
     );
+    QUIT_REQUESTED.with(|v| v.set(false));
+    unsafe {
+        SendMessageW(
+            platform.control.0,
+            WM_COMMAND,
+            Some(WPARAM(104)),
+            Some(LPARAM(0)),
+        );
+    }
+    assert!(
+        matches!(platform.pending_event(), Some(Event::Quit)),
+        "external normal Exit command must have the same priority as the hotkey"
+    );
     CAPTURING.with(|v| v.set(false));
     let handles = [
         platform.control.0,
