@@ -9,6 +9,7 @@ pub use instance::{Instance, notify_existing};
 mod images;
 mod input;
 mod locale;
+mod moving_sprites;
 mod panel;
 mod pause_menu;
 mod renderer;
@@ -481,6 +482,7 @@ pub struct Platform {
     area: Area,
     actor_surface: Surface,
     objects_surface: Option<Surface>,
+    moving_sprites: Option<moving_sprites::MovingSprites>,
     preview_surface: Option<Surface>,
     scenery_surface: Option<Surface>,
     timer: bool,
@@ -784,6 +786,7 @@ impl Platform {
                 area,
                 actor_surface,
                 objects_surface: None,
+                moving_sprites: None,
                 preview_surface: None,
                 scenery_surface: None,
                 timer: false,
@@ -891,6 +894,34 @@ impl Platform {
     }
     pub fn icons_pending(&self) -> bool {
         self.icon_loading
+    }
+    pub fn set_moving_sprites(&mut self, groups: &[Vec<Primitive>]) -> Result<()> {
+        self.moving_sprites = None;
+        self.moving_sprites = Some(moving_sprites::MovingSprites::new(
+            self.actor.0,
+            groups,
+            self.area.scale,
+        )?);
+        self.layer_positions[0] = None;
+        self.layer_positions[1] = None;
+        self.objects_surface = None;
+        unsafe {
+            let _ = ShowWindow(self.preview.0, SW_HIDE);
+        }
+        Ok(())
+    }
+    pub fn move_sprites(&mut self, positions: &[Point]) -> Result<()> {
+        if let Some(sprites) = &mut self.moving_sprites {
+            sprites.move_to(
+                positions,
+                POINT {
+                    x: self.area.rect.left,
+                    y: self.area.rect.top,
+                },
+                self.area.scale,
+            )?;
+        }
+        Ok(())
     }
     /// Reuses one bitmap for all moving objects; transparent pixels remain click-through.
     pub fn draw_objects(&mut self, primitives: &[Primitive]) -> Result<()> {
@@ -1128,6 +1159,7 @@ impl Platform {
         Ok(())
     }
     pub fn hide(&mut self) {
+        self.moving_sprites = None;
         if let Some(menu) = &mut self.pause_menu {
             menu.hide();
         }
@@ -1757,6 +1789,9 @@ impl Platform {
     /// Restore only the last requested layers; Hide clears their positions before native calls.
     /// Cached pixels and positions survive Shell hiding/minimization, without replaying gameplay.
     pub fn restore_layers(&self) -> Result<()> {
+        if let Some(sprites) = &self.moving_sprites {
+            sprites.restore()?;
+        }
         let surfaces = [
             Some(self.objects_surface.as_ref().unwrap_or(&self.actor_surface)),
             self.preview_surface.as_ref(),
@@ -1780,7 +1815,7 @@ impl Platform {
     }
     pub fn sync_layers(&self) {
         struct Order {
-            overlays: [HWND; 4],
+            overlays: Vec<HWND>,
             anchor: Option<HWND>,
         }
         unsafe extern "system" fn visit(hwnd: HWND, parameter: LPARAM) -> windows::core::BOOL {
@@ -1809,7 +1844,7 @@ impl Platform {
         }
         unsafe {
             let mut order = Order {
-                overlays: [
+                overlays: vec![
                     self.actor.0,
                     self.preview.0,
                     self.scenery.0,
@@ -1819,14 +1854,21 @@ impl Platform {
                 ],
                 anchor: None,
             };
+            if let Some(sprites) = &self.moving_sprites {
+                order.overlays.extend(sprites.handles());
+            }
             let _ = EnumWindows(Some(visit), LPARAM((&mut order as *mut Order) as isize));
             // Each insertion follows the lowest ordinary window. Last inserted is the top sprite.
-            for hwnd in [
-                self.scenery.0,
-                self.preview.0,
-                self.actor.0,
-                order.overlays[3],
-            ] {
+            let sprites = self
+                .moving_sprites
+                .as_ref()
+                .map(|s| s.handles().collect::<Vec<_>>())
+                .unwrap_or_default();
+            for hwnd in [self.scenery.0, self.preview.0]
+                .into_iter()
+                .chain(sprites)
+                .chain([self.actor.0, order.overlays[3]])
+            {
                 if hwnd.is_invalid() {
                     continue;
                 }

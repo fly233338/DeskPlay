@@ -1,8 +1,9 @@
 use crate::shared::language::Text;
 mod basketball_session;
+mod hockey_session;
 mod settings;
 use crate::{
-    games::{basketball, blocks, bowling, curling, goal_hockey, snooker},
+    games::{basketball, blocks, bowling, curling, snooker},
     platform::windows::{DesktopVisibility, Event, Platform},
     shared::{
         GameKey, Icon, Point,
@@ -11,6 +12,7 @@ use crate::{
     },
 };
 use basketball_session::BasketballSession;
+use hockey_session::HockeySession;
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -75,7 +77,7 @@ enum Game {
     Curling(curling::Game),
     Blocks(Box<blocks::Game>),
     Bowling(bowling::Game),
-    GoalHockey(goal_hockey::Game),
+    GoalHockey(HockeySession),
 }
 impl Game {
     fn selection(&self) -> Selection {
@@ -96,11 +98,14 @@ impl Game {
             Selection::Curling => Self::Curling(curling::Game::new(w, h)),
             Selection::Blocks => Self::Blocks(Box::new(blocks::Game::new(w, h))),
             Selection::Bowling => Self::Bowling(bowling::Game::new(w, h)),
-            Selection::GoalHockey => Self::GoalHockey(goal_hockey::Game::new(w, h)),
+            Selection::GoalHockey => Self::GoalHockey(HockeySession::new(w, h)),
         }
     }
     fn invalidate(&mut self) {
         if let Self::Basketball(session) = self {
+            session.invalidate();
+        }
+        if let Self::GoalHockey(session) = self {
             session.invalidate();
         }
     }
@@ -117,7 +122,7 @@ impl Game {
                 g.foul_penalty = settings.snooker_penalty;
             }
             Self::Curling(g) => g.low_sensitivity = settings.curling_low,
-            Self::GoalHockey(g) => g.configure(settings.hockey_difficulty),
+            Self::GoalHockey(g) => g.game.configure(settings.hockey_difficulty),
             Self::Blocks(_) | Self::Bowling(_) => {}
         }
     }
@@ -128,7 +133,7 @@ impl Game {
             Self::Curling(g) => g.moving(),
             Self::Blocks(g) => g.needs_tick(),
             Self::Bowling(g) => g.needs_tick(),
-            Self::GoalHockey(g) => g.needs_tick(),
+            Self::GoalHockey(g) => g.game.needs_tick(),
         }
     }
     fn movable_icons(&self) -> Option<Vec<MovableIcon>> {
@@ -172,7 +177,7 @@ impl Game {
             Self::Curling(g) => g.begin(p),
             Self::Blocks(g) => g.begin(p),
             Self::Bowling(g) => g.begin(p),
-            Self::GoalHockey(g) => g.begin(p),
+            Self::GoalHockey(g) => g.game.begin(p),
         }
     }
     fn aim(&mut self, p: Point) -> bool {
@@ -186,7 +191,7 @@ impl Game {
             Self::Curling(g) => g.aim(p),
             Self::Blocks(g) => g.aim(p),
             Self::Bowling(g) => g.aim(p),
-            Self::GoalHockey(g) => g.aim(p),
+            Self::GoalHockey(g) => g.game.aim(p),
         }
     }
     fn release(&mut self) {
@@ -196,7 +201,7 @@ impl Game {
             Self::Curling(g) => g.release(),
             Self::Blocks(g) => g.release(),
             Self::Bowling(g) => g.release(),
-            Self::GoalHockey(g) => g.release(),
+            Self::GoalHockey(g) => g.game.release(),
         }
     }
     fn cancel(&mut self) -> bool {
@@ -206,7 +211,7 @@ impl Game {
             Self::Curling(g) => g.cancel(),
             Self::Blocks(g) => g.cancel(),
             Self::Bowling(g) => g.cancel(),
-            Self::GoalHockey(g) => g.cancel(),
+            Self::GoalHockey(g) => g.game.cancel(),
         }
     }
     fn hide(&mut self) {
@@ -216,7 +221,7 @@ impl Game {
             Self::Curling(g) => g.hide(),
             Self::Blocks(g) => g.hide(),
             Self::Bowling(g) => g.hide(),
-            Self::GoalHockey(g) => g.hide(),
+            Self::GoalHockey(g) => g.game.hide(),
         }
     }
     fn restart(&mut self) {
@@ -226,7 +231,7 @@ impl Game {
             Self::Curling(g) => g.restart(),
             Self::Blocks(g) => g.restart(),
             Self::Bowling(g) => g.restart(),
-            Self::GoalHockey(g) => g.restart(),
+            Self::GoalHockey(g) => g.game.restart(),
         }
     }
     fn update(&mut self, dt: f32) {
@@ -236,7 +241,7 @@ impl Game {
             Self::Curling(g) => g.update(dt),
             Self::Blocks(g) => g.update(dt),
             Self::Bowling(g) => g.update(dt),
-            Self::GoalHockey(g) => g.update(dt),
+            Self::GoalHockey(g) => g.game.update(dt),
         }
     }
     fn resize(&mut self, w: f32, h: f32) {
@@ -246,7 +251,7 @@ impl Game {
             Self::Curling(g) => g.resize(w, h),
             Self::Blocks(g) => g.resize(w, h),
             Self::Bowling(g) => g.resize(w, h),
-            Self::GoalHockey(g) => g.resize(w, h),
+            Self::GoalHockey(g) => g.game.resize(w, h),
         }
     }
     fn dimensions(&self) -> (f32, f32) {
@@ -256,7 +261,7 @@ impl Game {
             Self::Curling(g) => g.dimensions(),
             Self::Blocks(g) => g.dimensions(),
             Self::Bowling(g) => g.dimensions(),
-            Self::GoalHockey(g) => g.dimensions(),
+            Self::GoalHockey(g) => g.game.dimensions(),
         }
     }
 }
@@ -386,12 +391,7 @@ impl App {
                 }
                 platform.draw_objects(&g.objects(&self.icons, language))?;
             }
-            Game::GoalHockey(g) => {
-                if self.scene_dirty {
-                    platform.set_scene(&g.scenery(language))?;
-                }
-                platform.draw_objects(&g.objects(&self.icons, language))?;
-            }
+            Game::GoalHockey(session) => session.render(platform, &self.icons)?,
             Game::Curling(g) => {
                 if self.scene_dirty {
                     platform.set_scene(&g.scenery(language))?;
@@ -760,7 +760,7 @@ mod tests {
                 }
                 Game::Blocks(s) => s.score = 12,
                 Game::Bowling(s) => s.score = 12,
-                Game::GoalHockey(s) => s.scores = [2, 3],
+                Game::GoalHockey(s) => s.game.scores = [2, 3],
                 Game::Curling(s) => {
                     s.thrown = 4;
                     s.score = 12;
@@ -777,7 +777,7 @@ mod tests {
                 }
                 Game::Blocks(s) => assert_eq!(s.score, 0),
                 Game::Bowling(s) => assert_eq!(s.score, 0),
-                Game::GoalHockey(s) => assert_eq!(s.scores, [0, 0]),
+                Game::GoalHockey(s) => assert_eq!(s.game.scores, [0, 0]),
                 Game::Curling(s) => {
                     assert_eq!(s.score, 0);
                     assert_eq!(s.thrown, 0);
@@ -852,7 +852,9 @@ mod tests {
                     Game::Curling(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::Blocks(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::Bowling(g) => (g.scenery(language), g.objects(&[], language)),
-                    Game::GoalHockey(g) => (g.scenery(language), g.objects(&[], language)),
+                    Game::GoalHockey(g) => {
+                        (g.game.scenery(language), g.game.objects(&[], language))
+                    }
                 };
                 scene.extend(objects);
                 crate::platform::windows::export_scene_preview(&scene, &[]);

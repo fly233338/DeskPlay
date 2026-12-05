@@ -1,7 +1,7 @@
 use crate::shared::language::{Language, Text};
 use crate::shared::{Icon, Point, Primitive, random::Random, settings::Difficulty};
 use std::sync::Arc;
-const STEP: f32 = 1.0 / 240.0;
+const STEP: f32 = 1.0 / 120.0;
 fn add(a: Point, b: Point) -> Point {
     Point::new(a.x + b.x, a.y + b.y)
 }
@@ -62,6 +62,12 @@ fn sweep_paddle(p: Point, v: Point, half: f32, radius: f32, limit: f32) -> Optio
         }
     }
     result
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneKey {
+    scores: [u32; 2],
+    played: u32,
+    live: bool,
 }
 pub struct Game {
     width: f32,
@@ -192,7 +198,8 @@ impl Game {
             return false;
         }
         self.target = self.clamp_paddle(p, 0);
-        true
+        // The simulation timer owns rendering; mouse packets only update the target.
+        false
     }
     pub fn release(&mut self) {
         self.dragging = false;
@@ -231,9 +238,9 @@ impl Game {
         let (_, _, top, bottom) = self.area();
         let mid = (top + bottom) * 0.5;
         let (delay, predict, error) = match self.difficulty {
-            Difficulty::Easy => (0.30, 0.08, 65.0),
-            Difficulty::Normal => (0.22, 0.16, 40.0),
-            Difficulty::Hard => (0.12, 0.25, 22.0),
+            Difficulty::Easy => (0.48, 0.0, 90.0),
+            Difficulty::Normal => (0.36, 0.05, 65.0),
+            Difficulty::Hard => (0.24, 0.12, 40.0),
         };
         self.mistake_cooldown = (self.mistake_cooldown - STEP).max(0.0);
         self.mistake_time = (self.mistake_time - STEP).max(0.0);
@@ -276,9 +283,9 @@ impl Game {
             1000.0
         } else {
             match self.difficulty {
-                Difficulty::Easy => 450.0,
-                Difficulty::Normal => 600.0,
-                Difficulty::Hard => 800.0,
+                Difficulty::Easy => 220.0,
+                Difficulty::Normal => 320.0,
+                Difficulty::Hard => 500.0,
             }
         } * self.scale();
         let d = length(delta);
@@ -481,7 +488,7 @@ impl Game {
             }
         }
     }
-    pub fn scenery(&self, _language: Language) -> Vec<Primitive> {
+    pub fn scenery(&self, language: Language) -> Vec<Primitive> {
         let (_, _, t, b) = self.area();
         let (gl, gr) = self.goal();
         let mut out = vec![];
@@ -504,33 +511,74 @@ impl Game {
             });
         }
         self.orient(&mut out);
+        out.extend(self.hud(language));
         out
     }
-    pub fn objects(&self, icons: &[Arc<Icon>], language: Language) -> Vec<Primitive> {
-        let (pr, _) = self.radii();
-        let mut out = vec![];
-        for (i, p) in self.paddles.iter().enumerate() {
-            out.push(Primitive::Line {
-                from: Point::new(p.x - 26.0 * self.scale(), p.y),
-                to: Point::new(p.x + 26.0 * self.scale(), p.y),
-                color: if i == 0 { 0xff73a9e8 } else { 0xffe78e82 },
-                width: 12.0 * self.scale(),
-            });
+    pub fn scene_key(&self) -> SceneKey {
+        SceneKey {
+            scores: self.scores,
+            played: self.played,
+            live: self.live,
         }
-        out.push(Primitive::Circle {
-            center: self.puck,
+    }
+    pub fn sprite_positions(&self) -> [Point; 3] {
+        [
+            self.to_screen(self.paddles[0]),
+            self.to_screen(self.paddles[1]),
+            self.to_screen(self.puck),
+        ]
+    }
+    pub fn sprite_shapes(&self, icons: &[Arc<Icon>]) -> [Vec<Primitive>; 3] {
+        let s = self.scale();
+        let pr = self.radii().0;
+        let paddle = |color| {
+            vec![Primitive::Line {
+                from: Point::new(0.0, -26.0 * s),
+                to: Point::new(0.0, 26.0 * s),
+                color,
+                width: 12.0 * s,
+            }]
+        };
+        let mut puck = vec![Primitive::Circle {
+            center: Point::default(),
             radius: pr,
             color: 0xffe4e6e9,
             width: 0.0,
-        });
+        }];
         if let Some(image) = icons.first() {
-            out.push(Primitive::Image {
-                at: Point::new(self.puck.x - pr, self.puck.y - pr),
+            puck.push(Primitive::Image {
+                at: Point::new(-pr, -pr),
                 size: Point::new(pr * 2.0, pr * 2.0),
                 image: image.clone(),
             });
         }
-        self.orient(&mut out);
+        [paddle(0xff73a9e8), paddle(0xffe78e82), puck]
+    }
+    #[cfg(test)]
+    pub fn objects(&self, icons: &[Arc<Icon>], _language: Language) -> Vec<Primitive> {
+        let mut objects = Vec::new();
+        for (mut shape, p) in self
+            .sprite_shapes(icons)
+            .into_iter()
+            .zip(self.sprite_positions())
+        {
+            for item in &mut shape {
+                match item {
+                    Primitive::Line { from, to, .. } => {
+                        *from = add(*from, p);
+                        *to = add(*to, p);
+                    }
+                    Primitive::Circle { center, .. } => *center = add(*center, p),
+                    Primitive::Image { at, .. } => *at = add(*at, p),
+                    _ => {}
+                }
+            }
+            objects.extend(shape);
+        }
+        objects
+    }
+    fn hud(&self, language: Language) -> Vec<Primitive> {
+        let mut out = Vec::with_capacity(2);
         let status = if self.played >= 10 {
             if self.scores[0] > self.scores[1] {
                 language.text(Text::YouWin)
@@ -585,7 +633,7 @@ mod tests {
         let mut g = Game::new(1280.0, 720.0);
         g.played = 1;
         g.serve();
-        for _ in 0..120 {
+        for _ in 0..240 {
             g.update(1.0 / 120.0);
         }
         assert!(g.live);
@@ -619,7 +667,13 @@ mod tests {
         assert!(g.to_screen(g.paddles[0]).x > before.x);
         g.resize(1920.0, 1080.0);
         assert_eq!(g.dimensions(), (1920.0, 1080.0));
-        assert_eq!(g.scenery(Language::English).len(), 6); // only two goals, no pitch lines
+        assert_eq!(
+            g.scenery(Language::English)
+                .iter()
+                .filter(|p| !matches!(p, Primitive::Text { .. }))
+                .count(),
+            6
+        ); // only two goals, no pitch lines
     }
     #[test]
     fn paddle_has_a_flat_face_and_rounded_ends() {
@@ -728,6 +782,18 @@ mod tests {
         assert_eq!(g.played, 0);
     }
     #[test]
+    fn drag_updates_targets_without_requesting_extra_draws() {
+        let mut g = Game::new(1280.0, 720.0);
+        let start = g.sprite_positions()[0];
+        assert!(g.begin(start));
+        for i in 0..100 {
+            assert!(!g.aim(Point::new(start.x + 30.0 + i as f32, start.y)));
+        }
+        assert_eq!(g.sprite_positions()[0], start);
+        g.update(1.0 / 60.0);
+        assert!(g.sprite_positions()[0].x > start.x);
+    }
+    #[test]
     fn seeded_ai_and_speed_limit() {
         let mut a = Game::new(1280.0, 720.0);
         let mut b = Game::new(1280.0, 720.0);
@@ -740,7 +806,7 @@ mod tests {
             a.update(STEP);
             b.update(STEP);
             assert_eq!(a.paddles, b.paddles);
-            assert!(old.distance(a.paddles[1]) <= 600.0 * a.scale() * STEP + 0.01);
+            assert!(old.distance(a.paddles[1]) <= 320.0 * a.scale() * STEP + 0.01);
         }
     }
 }

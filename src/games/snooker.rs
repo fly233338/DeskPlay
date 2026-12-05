@@ -48,7 +48,6 @@ pub struct Game {
     dimensions: (f32, f32),
     spots: Vec<Point>,
     target: Target,
-    selected: u8,
     aiming: bool,
     start: Point,
     pointer: Point,
@@ -98,7 +97,6 @@ impl Game {
             foul_penalty: false,
             dimensions: (w, h),
             target: Target::Red,
-            selected: 7,
             aiming: false,
             start: Point::default(),
             pointer: Point::default(),
@@ -121,7 +119,7 @@ impl Game {
     fn wanted(&self) -> u8 {
         match self.target {
             Target::Red => 1,
-            Target::Color => self.selected,
+            Target::Color => 0,
             Target::Clearing(v) => v,
             Target::Done => 0,
         }
@@ -202,14 +200,6 @@ impl Game {
     pub fn begin(&mut self, p: Point) -> bool {
         if self.moving() || self.target == Target::Done {
             return false;
-        }
-        if self.target == Target::Color {
-            for i in 16..22 {
-                if p.distance(self.balls[i].p) <= self.radius {
-                    self.selected = Self::value(i);
-                    return false;
-                }
-            }
         }
         if p.distance(self.balls[0].p) > self.radius {
             return false;
@@ -356,17 +346,29 @@ impl Game {
     }
     fn settle(&mut self) {
         let wanted = self.wanted();
-        let mut foul = self.first != Some(wanted);
+        let accepts = |v: u8| {
+            if self.target == Target::Color {
+                (2..=7).contains(&v)
+            } else {
+                v == wanted
+            }
+        };
+        let mut foul = self.first.is_none_or(|v| !accepts(v));
         let mut penalty = 4.max(wanted).max(self.first.unwrap_or(0));
         let mut points = 0;
         for &i in &self.potted {
             let v = Self::value(i);
-            if v != wanted {
+            penalty = penalty.max(v);
+            if !accepts(v) {
                 foul = true;
-                penalty = penalty.max(v);
             } else {
                 points += v as i32;
             }
+        }
+        if self.target == Target::Color
+            && self.potted.iter().filter(|&&i| Self::value(i) >= 2).count() > 1
+        {
+            foul = true;
         }
         if foul {
             if self.foul_penalty {
@@ -414,7 +416,6 @@ impl Game {
                 Target::Done => Target::Done,
             }
         };
-        self.selected = 7;
         self.snapshot = None;
     }
     pub fn scenery(&self, language: Language) -> Vec<Primitive> {
@@ -429,6 +430,8 @@ impl Game {
         }
         let target = if self.target == Target::Done {
             language.text(Text::SnookerFinished).into()
+        } else if self.target == Target::Color {
+            language.text(Text::AnyColour).into()
         } else {
             let colors = [
                 Text::Red,
@@ -440,15 +443,10 @@ impl Game {
                 Text::Pink,
                 Text::Black,
             ];
-            let mut target = language.format(
+            language.format(
                 Text::Target,
                 &[&language.text(colors[self.wanted() as usize])],
-            );
-            if self.target == Target::Color {
-                target.push_str(" · ");
-                target.push_str(language.text(Text::PickColour));
-            }
-            target
+            )
         };
         out.push(label(
             Point::new(
@@ -676,6 +674,42 @@ mod tests {
         g.hide();
         assert_eq!(g.balls[0].p, original);
         assert!(!g.moving());
+    }
+    #[test]
+    fn any_colour_scores_without_nomination_but_clearance_stays_ordered() {
+        for index in 16..22 {
+            let mut g = Game::new(1280.0, 720.0);
+            g.target = Target::Color;
+            assert!(
+                g.scenery(Language::English)
+                    .iter()
+                    .any(|p| matches!(p,Primitive::Text{text,..} if text.contains("Any colour")))
+            );
+            let cue = g.balls[0].p;
+            assert!(g.begin(cue));
+            g.aim(Point::new(cue.x - 50.0, cue.y));
+            g.release();
+            g.first = Some(Game::value(index));
+            g.potted = vec![index];
+            g.balls[index].live = false;
+            g.settle();
+            assert_eq!(g.score, Game::value(index) as i32);
+            assert!(g.balls[index].live);
+            assert_eq!(g.target, Target::Red);
+        }
+        let mut g = Game::new(1280.0, 720.0);
+        g.target = Target::Clearing(2);
+        g.first = Some(3);
+        g.potted = vec![17];
+        g.balls[17].live = false;
+        g.settle();
+        assert_eq!(g.score, 0);
+        assert!(matches!(g.message, Feedback::Foul(_)));
+        g.target = Target::Color;
+        g.first = Some(2);
+        g.potted = vec![16, 21];
+        g.settle();
+        assert_eq!(g.score, 0);
     }
     #[test]
     fn scoring_fouls_and_clearance() {

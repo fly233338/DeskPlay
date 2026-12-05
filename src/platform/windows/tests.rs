@@ -868,3 +868,129 @@ fn pause_controls_route_and_hide() {
     assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
     assert!(!platform.timer);
 }
+
+#[test]
+#[ignore = "Focused offscreen Hotkey rendering comparison and sprite lifetime"]
+fn hockey_render_cost() {
+    use crate::games::goal_hockey;
+    let mut platform = Platform::create(false).unwrap();
+    let pw = platform.area.rect.right - platform.area.rect.left;
+    let ph = platform.area.rect.bottom - platform.area.rect.top;
+    platform.area.rect = RECT {
+        left: -32000,
+        top: -32000,
+        right: -32000 + pw,
+        bottom: -32000 + ph,
+    };
+    let (w, h) = platform.dimensions();
+    let game = goal_hockey::Game::new(w, h);
+    let icons = vec![std::sync::Arc::new(Icon {
+        width: 64,
+        height: 64,
+        pixels: vec![0xffaaccdd; 4096],
+    })];
+    let groups = game.sprite_shapes(&icons);
+    let initial = game.sprite_positions();
+    let scene = game.scenery(Language::English);
+    let positions = |i: usize| {
+        let mut p = initial;
+        let t = i as f32 / 120.0;
+        p[0].y += (t * 12.0).sin() * 60.0;
+        p[1].y += (t * 9.0).sin() * 60.0;
+        p[2].x = w * 0.2 + w * 0.6 * t;
+        p[2].y += (t * 10.0).sin() * 80.0;
+        p
+    };
+    platform.set_scene(&scene).unwrap();
+    let before = Instant::now();
+    let cpu = cpu_seconds();
+    for i in 0..120 {
+        let mut objects = vec![];
+        for (group, p) in groups.iter().zip(positions(i)) {
+            for primitive in group {
+                let mut primitive = primitive.clone();
+                match &mut primitive {
+                    Primitive::Circle { center, .. } => {
+                        center.x += p.x;
+                        center.y += p.y;
+                    }
+                    Primitive::Line { from, to, .. } => {
+                        from.x += p.x;
+                        from.y += p.y;
+                        to.x += p.x;
+                        to.y += p.y;
+                    }
+                    Primitive::Image { at, .. } => {
+                        at.x += p.x;
+                        at.y += p.y;
+                    }
+                    _ => {}
+                }
+                objects.push(primitive);
+            }
+        }
+        objects.extend(
+            scene
+                .iter()
+                .filter(|p| matches!(p, Primitive::Text { .. }))
+                .cloned(),
+        );
+        platform.draw_objects(&objects).unwrap();
+    }
+    let legacy_pixels = {
+        let (w, h) = platform.objects_surface.as_ref().unwrap().size();
+        (w * h) as usize
+    };
+    println!(
+        "Composite baseline, 120 moving frames: {:.3}ms wall, {:.6}s CPU; {} pixels",
+        before.elapsed().as_secs_f64() * 1000.0,
+        cpu_seconds() - cpu,
+        legacy_pixels
+    );
+    platform.hide();
+    platform.set_scene(&scene).unwrap();
+    platform.set_moving_sprites(&groups).unwrap();
+    platform.move_sprites(&initial).unwrap();
+    platform.sync_layers();
+    let pixels = platform.moving_sprites.as_ref().unwrap().pixel_count();
+    assert!(pixels * 20 < legacy_pixels);
+    let handles = platform
+        .moving_sprites
+        .as_ref()
+        .unwrap()
+        .handles()
+        .collect::<Vec<_>>();
+    assert_eq!(handles[0], platform.actor.0);
+    for &hwnd in &handles[1..] {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(style & WS_EX_TRANSPARENT.0, 0);
+        assert_ne!(style & WS_EX_NOACTIVATE.0, 0);
+    }
+    let before = Instant::now();
+    let cpu = cpu_seconds();
+    for i in 0..120 {
+        platform.move_sprites(&positions(i)).unwrap();
+    }
+    println!(
+        "Cached sprites, 120 moving frames: {:.3}ms wall, {:.6}s CPU; {} pixels",
+        before.elapsed().as_secs_f64() * 1000.0,
+        cpu_seconds() - cpu,
+        pixels
+    );
+    platform.capture();
+    assert_eq!(unsafe { GetCapture() }, platform.actor.0);
+    unsafe {
+        let _ = ShowWindow(handles[1], SW_HIDE);
+    }
+    platform.restore_layers().unwrap();
+    assert!(unsafe { IsWindowVisible(handles[1]) }.as_bool());
+    platform.hide();
+    assert!(platform.moving_sprites.is_none());
+    assert!(unsafe { GetCapture() }.is_invalid());
+    for &hwnd in &handles[1..] {
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+    }
+    let before = cpu_seconds();
+    std::thread::sleep(Duration::from_secs(2));
+    println!("Hidden 2s CPU: {:.6}s", cpu_seconds() - before);
+}
