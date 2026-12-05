@@ -276,12 +276,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             enqueue(NativeEvent::GameFocus(message == WM_SETFOCUS))
         }
         WM_KEYDOWN | WM_KEYUP
-            if is_layer && GAME_KEYS.with(|v| v.get()) && matches!(wp.0, 32 | 37..=40) =>
+            if is_layer && GAME_KEYS.with(|v| v.get()) && matches!(wp.0, 16 | 32 | 37..=40) =>
         {
             if message == WM_KEYDOWN && lp.0 & (1 << 30) != 0 {
                 return LRESULT(0);
             }
             let key = match wp.0 {
+                16 => GameKey::Shift,
                 37 => GameKey::Left,
                 38 => GameKey::Up,
                 39 => GameKey::Right,

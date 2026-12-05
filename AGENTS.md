@@ -52,7 +52,7 @@ src/
 tests/                    # Integration tests, when needed
 ```
 
-The application coordinates the active game and platform services. Keep the host/game interface small; introduce lifecycle, input, update, and rendering operations only as needed. The six games use the existing enum-based host dispatch. The host schedules updates with `needs_tick`; games keep their own rules and timing. Keyboard events are enabled only for Stack. Panel game transitions are user-triggered; their short animation timer is independent of game simulation and stops when settled or hidden. Extract further common functionality only when games demonstrate actual reuse.
+The application coordinates the active game and platform services. Keep the host/game interface small; introduce lifecycle, input, update, and rendering operations only as needed. The six games use the existing enum-based host dispatch. The host schedules updates with `needs_tick`; games keep their own rules and timing. Keyboard events are scoped to the active Stack or Snooker overlay. Panel game transitions are user-triggered; their short animation timer is independent of game simulation and stops when settled or hidden. Extract further common functionality only when games demonstrate actual reuse.
 
 ## Architecture Evolution
 

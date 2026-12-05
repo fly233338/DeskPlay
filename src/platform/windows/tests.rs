@@ -994,3 +994,47 @@ fn hockey_render_cost() {
     std::thread::sleep(Duration::from_secs(2));
     println!("Hidden 2s CPU: {:.6}s", cpu_seconds() - before);
 }
+
+#[test]
+#[ignore = "Owned-window keyboard routing for Snooker Shift/arrow/Space controls"]
+fn snooker_keyboard_routes_shift_and_space_once() {
+    let mut platform = Platform::create(false).unwrap();
+    platform.keyboard_input(true);
+    while platform.pending_event().is_some() {}
+    for (message, key, flags) in [
+        (WM_KEYDOWN, 16, 0),
+        (WM_KEYDOWN, 38, 0),
+        (WM_KEYUP, 38, 0),
+        (WM_KEYUP, 16, 0),
+        (WM_KEYDOWN, 32, 0),
+        (WM_KEYDOWN, 32, 1 << 30),
+        (WM_KEYUP, 32, 0),
+    ] {
+        unsafe {
+            SendMessageW(
+                platform.actor.0,
+                message,
+                Some(WPARAM(key)),
+                Some(LPARAM(flags)),
+            );
+        }
+    }
+    let mut events = vec![];
+    while let Some(event) = platform.pending_event() {
+        if let Event::Key(key, down) = event {
+            events.push((key, down));
+        }
+    }
+    assert_eq!(
+        events,
+        vec![
+            (GameKey::Shift, true),
+            (GameKey::Up, true),
+            (GameKey::Up, false),
+            (GameKey::Shift, false),
+            (GameKey::Space, true),
+            (GameKey::Space, false)
+        ]
+    );
+    platform.keyboard_input(false);
+}

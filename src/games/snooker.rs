@@ -1,6 +1,8 @@
+mod spin;
 use super::table_physics::*;
 use crate::shared::language::{Language, Text};
-use crate::shared::{Icon, Point, Primitive};
+use crate::shared::{GameKey, Icon, Point, Primitive};
+use spin::Spin;
 use std::sync::Arc;
 const MAX_SPEED: f32 = 1050.0;
 const MAX_PULL: f32 = 168.0;
@@ -8,23 +10,6 @@ const FRICTION: f32 = 95.0;
 const COLORS: [u32; 8] = [
     0xfff4f4f5, 0xffdf424c, 0xffeccb48, 0xff51a876, 0xff966440, 0xff498bda, 0xffe78bba, 0xff17171d,
 ];
-#[derive(Clone, Copy, Debug, Default)]
-enum Feedback {
-    #[default]
-    None,
-    Points(i32),
-    Foul(i32),
-}
-impl Feedback {
-    fn text(self, language: Language) -> String {
-        match self {
-            Self::None => String::new(),
-            Self::Points(n) => format!("+{n}"),
-            Self::Foul(0) => language.text(Text::Foul).into(),
-            Self::Foul(n) => language.format(Text::FoulPenalty, &[&n]),
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     Red,
@@ -48,14 +33,20 @@ pub struct Game {
     dimensions: (f32, f32),
     spots: Vec<Point>,
     target: Target,
-    aiming: bool,
+    adjusting_power: bool,
+    aim_point: Point,
+    pull: f32,
+    power_before_drag: f32,
+    tip: f32,
+    held: [bool; 6],
+    held_time: f32,
+    spin: Spin,
+    hud_dirty: bool,
     start: Point,
-    pointer: Point,
     accumulator: f32,
     snapshot: Option<Snapshot>,
     first: Option<u8>,
     potted: Vec<usize>,
-    message: Feedback,
 }
 impl Game {
     pub fn new(w: f32, h: f32) -> Self {
@@ -87,6 +78,7 @@ impl Game {
         spots[20].x -= r * 2.1;
         spots.push(pos(0.92, 0.5));
         let balls = spots.iter().map(|&p| Ball::new(p)).collect();
+        let aim_point = spots[1];
         Self {
             balls,
             spots,
@@ -97,14 +89,20 @@ impl Game {
             foul_penalty: false,
             dimensions: (w, h),
             target: Target::Red,
-            aiming: false,
+            adjusting_power: false,
+            aim_point,
+            pull: 0.0,
+            power_before_drag: 0.0,
+            tip: 0.0,
+            held: [false; 6],
+            held_time: 0.0,
+            spin: Spin::default(),
+            hud_dirty: true,
             start: Point::default(),
-            pointer: Point::default(),
             accumulator: 0.0,
             snapshot: None,
             first: None,
             potted: vec![],
-            message: Feedback::None,
         }
     }
     fn value(index: usize) -> u8 {
@@ -140,22 +138,97 @@ impl Game {
     pub fn restart(&mut self) {
         *self = Self::new(self.dimensions.0, self.dimensions.1);
     }
+    pub fn take_scene_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.hud_dirty)
+    }
     pub fn hide(&mut self) {
+        self.hud_dirty = true;
         self.cancel();
+        self.clear_keys();
         if let Some(s) = self.snapshot.take() {
             self.balls = s.balls;
             self.score = s.score;
             self.target = s.target;
         }
+        self.first = None;
+        self.potted.clear();
+        self.spin = Spin::default();
         self.accumulator = 0.0;
     }
     pub fn cancel(&mut self) -> bool {
-        let was = self.aiming;
-        self.aiming = false;
-        was
+        let changed = self.adjusting_power;
+        if self.adjusting_power {
+            self.pull = self.power_before_drag;
+        }
+        self.adjusting_power = false;
+        changed
+    }
+    fn clear_keys(&mut self) {
+        self.held = [false; 6];
+        self.held_time = 0.0;
+    }
+    pub fn focus(&mut self, focused: bool) {
+        if !focused {
+            self.cancel();
+            self.clear_keys();
+        }
+    }
+    pub fn needs_tick(&self) -> bool {
+        self.moving()
+            || (self.target != Target::Done
+                && (self.adjusting_power || self.held[..4].iter().any(|&v| v)))
+    }
+    fn adjust_keys(&mut self, move_step: f32, tip_step: f32) {
+        let dx = i32::from(self.held[1]) - i32::from(self.held[0]);
+        let dy = i32::from(self.held[3]) - i32::from(self.held[2]);
+        self.aim_point.x =
+            (self.aim_point.x + dx as f32 * move_step).clamp(self.area.left, self.area.right);
+        if self.held[5] {
+            let tip = (self.tip - dy as f32 * tip_step).clamp(-1.0, 1.0);
+            self.hud_dirty |= tip != self.tip;
+            self.tip = tip;
+        } else {
+            self.aim_point.y =
+                (self.aim_point.y + dy as f32 * move_step).clamp(self.area.top, self.area.bottom);
+        }
+    }
+    pub fn key(&mut self, key: GameKey, down: bool) {
+        let index = key as usize;
+        if !down {
+            if key == GameKey::Shift {
+                self.held[2] = false;
+                self.held[3] = false;
+                self.held_time = 0.0;
+            }
+            self.held[index] = false;
+            if index < 4 {
+                self.held_time = 0.0;
+            }
+            return;
+        }
+        if self.held[index] {
+            return;
+        }
+        self.held[index] = true;
+        if key == GameKey::Space {
+            if self.moving() {
+                self.hide();
+                self.held[4] = true;
+            } else {
+                self.shoot();
+            }
+            return;
+        }
+        if self.moving() || self.target == Target::Done {
+            return;
+        }
+        if index < 4 {
+            self.held_time = 0.0;
+            self.adjust_keys(0.25, 0.025);
+        }
     }
     pub fn movable_icons(&self) -> Vec<crate::shared::placement::MovableIcon> {
-        if self.moving() || self.aiming {
+        if self.moving() || self.adjusting_power {
             return vec![];
         }
         self.balls
@@ -170,7 +243,7 @@ impl Game {
             .collect()
     }
     pub fn place_icon(&mut self, id: usize, point: Point) -> bool {
-        if self.moving() || self.aiming || self.balls.get(id).is_none_or(|b| !b.live) {
+        if self.moving() || self.adjusting_power || self.balls.get(id).is_none_or(|b| !b.live) {
             return false;
         }
         let r = self.radius;
@@ -198,39 +271,49 @@ impl Game {
         }
     }
     pub fn begin(&mut self, p: Point) -> bool {
-        if self.moving() || self.target == Target::Done {
-            return false;
-        }
-        if p.distance(self.balls[0].p) > self.radius {
+        if self.moving() || self.target == Target::Done || p.distance(self.balls[0].p) > self.radius
+        {
             return false;
         }
         self.start = p;
-        self.pointer = p;
-        self.aiming = true;
+        self.hud_dirty = true;
+        self.power_before_drag = self.pull;
+        self.pull = 0.0;
+        self.adjusting_power = true;
         true
     }
     pub fn aim(&mut self, p: Point) -> bool {
-        if self.aiming {
-            self.pointer = p;
-            true
-        } else {
-            false
+        if self.adjusting_power {
+            let pull = self.start.distance(p).min(MAX_PULL);
+            self.pull = pull;
         }
+        // Mouse samples change force only; the timer limits expensive preview redraws.
+        false
     }
     fn velocity(&self) -> Point {
-        let dx = self.start.x - self.pointer.x;
-        let dy = self.start.y - self.pointer.y;
-        let factor = (MAX_SPEED / MAX_PULL) * (MAX_PULL / dx.hypot(dy).max(MAX_PULL));
-        Point::new(dx * factor, dy * factor)
+        let p = self.balls[0].p;
+        let dx = self.aim_point.x - p.x;
+        let dy = self.aim_point.y - p.y;
+        let distance = dx.hypot(dy);
+        if distance < 0.01 {
+            Point::default()
+        } else {
+            let speed = self.pull / MAX_PULL * MAX_SPEED;
+            Point::new(dx / distance * speed, dy / distance * speed)
+        }
     }
     pub fn release(&mut self) {
-        if !self.aiming {
+        self.adjusting_power = false;
+    }
+    fn shoot(&mut self) {
+        if self.moving()
+            || self.target == Target::Done
+            || self.pull <= 0.0
+            || speed(self.velocity()) < 0.01
+        {
             return;
         }
-        self.aiming = false;
-        if self.start.distance(self.pointer) < 4.0 {
-            return;
-        }
+        self.adjusting_power = false;
         self.snapshot = Some(Snapshot {
             balls: self.balls.clone(),
             score: self.score,
@@ -238,9 +321,12 @@ impl Game {
         });
         self.first = None;
         self.potted.clear();
-        self.message = Feedback::None;
+        self.hud_dirty = true;
         self.accumulator = 0.0;
         self.balls[0].v = self.velocity();
+        self.spin = Spin::launch(self.balls[0].v, self.tip);
+        self.held[..4].fill(false);
+        self.held_time = 0.0;
     }
     fn pockets(&self) -> [Point; 6] {
         let a = self.area;
@@ -257,6 +343,16 @@ impl Game {
     }
     pub fn update(&mut self, elapsed: f32) {
         if !self.moving() {
+            if self.target != Target::Done && self.held[..4].iter().any(|&v| v) {
+                let dt = elapsed.clamp(0.0, 0.05);
+                self.held_time += dt;
+                if self.held_time > 0.2 {
+                    self.adjust_keys(
+                        dt * (15.0 + (self.held_time - 0.2) * 160.0).min(240.0),
+                        dt * 0.7,
+                    );
+                }
+            }
             return;
         }
         if elapsed > 0.25 {
@@ -280,11 +376,19 @@ impl Game {
                     if !b.live {
                         continue;
                     }
-                    travel(b, FRICTION, dt);
-                    if Self::boundary(b, self.area, self.radius, &pockets) == Boundary::Pocket {
-                        b.live = false;
-                        b.v = Point::default();
-                        self.potted.push(i);
+                    if i == 0 {
+                        self.spin.travel(b, dt);
+                    } else {
+                        travel(b, FRICTION, dt);
+                    }
+                    match Self::boundary(b, self.area, self.radius, &pockets) {
+                        Boundary::Pocket => {
+                            b.live = false;
+                            b.v = Point::default();
+                            self.potted.push(i);
+                        }
+                        Boundary::Wall if i == 0 => self.spin.cushion(b.v),
+                        _ => {}
                     }
                 }
                 // A second contact pass propagates impulses through a tightly packed rack.
@@ -296,7 +400,7 @@ impl Game {
                     }
                 }
             }
-            if !moving(&self.balls) {
+            if !moving(&self.balls) && (!self.balls[0].live || !self.spin.moving()) {
                 self.settle();
                 break;
             }
@@ -345,6 +449,7 @@ impl Game {
         }
     }
     fn settle(&mut self) {
+        self.hud_dirty = true;
         let wanted = self.wanted();
         let accepts = |v: u8| {
             if self.target == Target::Color {
@@ -373,17 +478,9 @@ impl Game {
         if foul {
             if self.foul_penalty {
                 self.score -= penalty as i32;
-                self.message = Feedback::Foul(penalty.into());
-            } else {
-                self.message = Feedback::Foul(0);
             }
         } else {
             self.score += points;
-            self.message = if points > 0 {
-                Feedback::Points(points)
-            } else {
-                Feedback::None
-            };
         }
         let potted = self.potted.clone();
         for i in potted {
@@ -417,6 +514,8 @@ impl Game {
             }
         };
         self.snapshot = None;
+        self.spin = Spin::default();
+        self.held = [false; 6];
     }
     pub fn scenery(&self, language: Language) -> Vec<Primitive> {
         let mut out = Vec::new();
@@ -428,38 +527,55 @@ impl Game {
                 width: 0.0,
             });
         }
-        let target = if self.target == Target::Done {
-            language.text(Text::SnookerFinished).into()
-        } else if self.target == Target::Color {
-            language.text(Text::AnyColour).into()
-        } else {
-            let colors = [
-                Text::Red,
-                Text::Red,
-                Text::Yellow,
-                Text::Green,
-                Text::Brown,
-                Text::Blue,
-                Text::Pink,
-                Text::Black,
-            ];
-            language.format(
-                Text::Target,
-                &[&language.text(colors[self.wanted() as usize])],
-            )
-        };
-        out.push(label(
-            Point::new(
-                self.area.left + (self.radius * 2.5).max(64.0),
-                self.area.top + 12.0,
-            ),
-            format!(
-                "{}    {}    {}",
-                self.score,
-                target,
-                self.message.text(language)
-            ),
-        ));
+        out.push(label(Point::new(64.0, 12.0), self.score.to_string()));
+        if self.target != Target::Done {
+            let center = Point::new(128.0, 22.0);
+            match self.target {
+                Target::Color => {
+                    for (radius, color) in [(7.0, COLORS[5]), (5.0, COLORS[6]), (3.0, COLORS[2])] {
+                        out.push(Primitive::Circle {
+                            center,
+                            radius,
+                            color,
+                            width: 0.0,
+                        });
+                    }
+                }
+                target => out.push(Primitive::Circle {
+                    center,
+                    radius: 7.0,
+                    color: COLORS[if target == Target::Red {
+                        1
+                    } else {
+                        self.wanted() as usize
+                    }],
+                    width: 0.0,
+                }),
+            }
+            out.push(label(
+                Point::new(143.0, 12.0),
+                language
+                    .text(if self.target == Target::Red {
+                        Text::Red
+                    } else {
+                        Text::AnyColour
+                    })
+                    .into(),
+            ));
+        }
+        let demo = Point::new(self.area.right - 48.0, self.area.top + 52.0);
+        out.push(Primitive::Circle {
+            center: demo,
+            radius: 20.0,
+            color: 0xffe9edf2,
+            width: 0.0,
+        });
+        out.push(Primitive::Circle {
+            center: Point::new(demo.x, demo.y - self.tip * 10.0),
+            radius: 3.0,
+            color: 0xffcf744a,
+            width: 0.0,
+        });
         out
     }
     pub fn objects(&self, icons: &[Arc<Icon>], _language: Language) -> Vec<Primitive> {
@@ -479,8 +595,30 @@ impl Game {
                 );
             }
         }
-        if self.aiming && self.aim_line {
-            self.preview(&mut out);
+        if !self.moving() && self.target != Target::Done {
+            if self.aim_line {
+                self.preview(&mut out);
+            }
+            let p = self.aim_point;
+            out.push(Primitive::Circle {
+                center: p,
+                radius: 3.0,
+                color: 0xfff1ce83,
+                width: 1.0,
+            });
+            for (from, to) in [
+                (Point::new(p.x - 8.0, p.y), Point::new(p.x - 4.0, p.y)),
+                (Point::new(p.x + 4.0, p.y), Point::new(p.x + 8.0, p.y)),
+                (Point::new(p.x, p.y - 8.0), Point::new(p.x, p.y - 4.0)),
+                (Point::new(p.x, p.y + 4.0), Point::new(p.x, p.y + 8.0)),
+            ] {
+                out.push(Primitive::Line {
+                    from,
+                    to,
+                    color: 0xfff1ce83,
+                    width: 1.0,
+                });
+            }
         }
         out
     }
@@ -496,6 +634,8 @@ struct Leg {
     end: Ball,
     other: Option<(usize, Ball)>,
     contact: bool,
+    spin: Spin,
+    path: Vec<Point>,
 }
 impl Game {
     /// The mouth is the visible intersection of this same circle with the work area.
@@ -527,15 +667,30 @@ impl Game {
             Boundary::Clear
         }
     }
-    fn predict_leg(&self, mut body: Ball, index: usize, limit: f32, skip: Option<usize>) -> Leg {
+    fn predict_leg(
+        &self,
+        mut body: Ball,
+        index: usize,
+        limit: f32,
+        skip: Option<usize>,
+        mut spin: Spin,
+    ) -> Leg {
         let mut distance = 0.0;
+        let mut path = vec![body.p];
+        let mut contact = false;
+        let mut other_hit = None;
+        let pockets = self.pockets();
         for _ in 0..6000 {
-            if speed(body.v) < 0.01 || distance >= limit {
+            if (speed(body.v) < 0.01 && (index != 0 || !spin.moving())) || distance >= limit {
                 break;
             }
             let old = body.p;
-            let dt = STEP / ((speed(body.v) * STEP / (self.radius * 0.5)).ceil().max(1.0));
-            travel(&mut body, FRICTION, dt);
+            let dt = STEP / (speed(body.v) * STEP / (self.radius * 0.5)).ceil().max(1.0);
+            if index == 0 {
+                spin.travel(&mut body, dt);
+            } else {
+                travel(&mut body, FRICTION, dt);
+            }
             let step = old.distance(body.p);
             if distance + step > limit && step > 0.0 {
                 let f = (limit - distance) / step;
@@ -545,20 +700,17 @@ impl Game {
                 );
             }
             distance += step;
-            match Self::boundary(&mut body, self.area, self.radius, &self.pockets()) {
-                Boundary::Pocket => {
-                    return Leg {
-                        end: body,
-                        other: None,
-                        contact: false,
-                    };
-                }
+            if path.last().unwrap().distance(body.p) >= 10.0 {
+                path.push(body.p);
+            }
+            match Self::boundary(&mut body, self.area, self.radius, &pockets) {
+                Boundary::Pocket => break,
                 Boundary::Wall => {
-                    return Leg {
-                        end: body,
-                        other: None,
-                        contact: true,
-                    };
+                    if index == 0 {
+                        spin.cushion(body.v);
+                    }
+                    contact = true;
+                    break;
                 }
                 Boundary::Clear => {}
             }
@@ -568,47 +720,64 @@ impl Game {
                 }
                 let mut pair = [body.clone(), other.clone()];
                 if !collide(&mut pair, self.radius, 0.96).is_empty() {
-                    return Leg {
-                        end: pair[0].clone(),
-                        other: Some((i, pair[1].clone())),
-                        contact: true,
-                    };
+                    body = pair[0].clone();
+                    other_hit = Some((i, pair[1].clone()));
+                    contact = true;
+                    break;
                 }
             }
+            if contact {
+                break;
+            }
+        }
+        if path.last().unwrap().distance(body.p) > 0.1 {
+            path.push(body.p);
         }
         Leg {
             end: body,
-            other: None,
-            contact: false,
+            other: other_hit,
+            contact,
+            spin,
+            path,
         }
     }
     fn preview(&self, out: &mut Vec<Primitive>) {
         let mut cue = self.balls[0].clone();
         cue.v = self.velocity();
-        let stopping_distance = |v: Point| speed(v).powi(2) / (2.0 * FRICTION);
+        if speed(cue.v) < 0.01 {
+            dashed(out, cue.p, self.aim_point);
+            return;
+        }
+        let spin = Spin::launch(cue.v, self.tip);
         let limit = (self.area.width().hypot(self.area.height()) * 0.85)
             .min(1800.0)
-            .min(stopping_distance(cue.v));
+            .min(spin.distance_bound(cue.v));
         let branch_limit = (self.area.width() * 0.30).min(400.0);
-        let first = self.predict_leg(cue.clone(), 0, limit, None);
-        dashed(out, cue.p, first.end.p);
+        let draw = |out: &mut Vec<Primitive>, leg: &Leg| {
+            for points in leg.path.windows(2) {
+                dashed(out, points[0], points[1]);
+            }
+        };
+        let first = self.predict_leg(cue, 0, limit, None, spin);
+        draw(out, &first);
         if first.contact {
-            let start = first.end.p;
             let next = self.predict_leg(
                 first.end.clone(),
                 0,
-                branch_limit.min(stopping_distance(first.end.v)),
+                branch_limit.min(first.spin.distance_bound(first.end.v)),
                 first.other.as_ref().map(|(i, _)| *i),
+                first.spin,
             );
-            dashed(out, start, next.end.p);
+            draw(out, &next);
             if let Some((index, ball)) = first.other {
                 let end = self.predict_leg(
                     ball.clone(),
                     index,
-                    branch_limit.min(stopping_distance(ball.v)),
+                    branch_limit.min(speed(ball.v).powi(2) / (2.0 * FRICTION)),
                     Some(0),
+                    Spin::default(),
                 );
-                dashed(out, ball.p, end.end.p);
+                draw(out, &end);
             }
         }
     }
@@ -640,23 +809,113 @@ fn dashed(out: &mut Vec<Primitive>, from: Point, to: Point) {
 mod tests {
     use super::*;
     #[test]
-    fn existing_feedback_changes_language_without_replaying_shot() {
+    fn precise_keys_mouse_power_space_and_undo_are_independent() {
         let mut g = Game::new(1280.0, 720.0);
-        g.message = Feedback::Foul(4);
-        g.score = -4;
-        for (language, expected) in [
-            (Language::Chinese, "犯规，扣 4 分"),
-            (Language::English, "Foul −4"),
+        g.score = 8;
+        let original = g.aim_point;
+        g.key(GameKey::Left, true);
+        g.key(GameKey::Left, false);
+        assert_eq!(g.aim_point.x, original.x - 0.25);
+        assert_eq!(g.aim_point.y, original.y);
+        let point = g.aim_point;
+        g.key(GameKey::Shift, true);
+        g.key(GameKey::Up, true);
+        g.update(0.05);
+        g.key(GameKey::Up, false);
+        g.key(GameKey::Shift, false);
+        assert_eq!(g.aim_point, point);
+        assert!(g.tip > 0.0);
+        let cue = g.balls[0].p;
+        g.begin(cue);
+        g.aim(Point::new(cue.x + 90.0, cue.y));
+        g.release();
+        assert_eq!(g.aim_point, point);
+        assert!((g.pull - 90.0).abs() < 0.001);
+        assert!(!g.moving());
+        let snapshot = g
+            .balls
+            .iter()
+            .map(|b| (b.p, b.v, b.live))
+            .collect::<Vec<_>>();
+        g.key(GameKey::Space, true);
+        assert!(g.moving());
+        g.update(0.05);
+        g.key(GameKey::Space, true);
+        assert!(g.moving());
+        g.balls[1].live = false;
+        g.potted.push(1);
+        g.key(GameKey::Space, false);
+        g.key(GameKey::Space, true);
+        assert!(!g.moving());
+        assert_eq!(g.score, 8);
+        assert_eq!(
+            g.balls
+                .iter()
+                .map(|b| (b.p, b.v, b.live))
+                .collect::<Vec<_>>(),
+            snapshot
+        );
+        assert_eq!(g.aim_point, point);
+        assert!((g.pull - 90.0).abs() < 0.001);
+        g.key(GameKey::Space, false);
+        g.key(GameKey::Right, true);
+        g.focus(false);
+        assert!(!g.needs_tick());
+        g.pull = 1.0;
+        g.key(GameKey::Space, true);
+        assert!(g.moving(), "Explicit Space must allow a gentle shot");
+    }
+    #[test]
+    fn follow_and_draw_change_the_real_cue_path_after_a_ball_collision() {
+        let run = |tip: f32| {
+            let mut g = Game::new(1280.0, 720.0);
+            for b in &mut g.balls {
+                b.live = false;
+            }
+            g.balls[0] = Ball::new(Point::new(200.0, 360.0));
+            g.balls[1] = Ball::new(Point::new(350.0, 360.0));
+            g.aim_point = Point::new(1000.0, 360.0);
+            g.pull = 80.0;
+            g.tip = tip;
+            g.shoot();
+            let mut reversed = false;
+            for _ in 0..120 {
+                g.update(STEP);
+                reversed |= g.balls[0].v.x < -1.0;
+            }
+            assert_eq!(g.first, Some(1));
+            (g.balls[0].p.x, reversed)
+        };
+        let low = run(-1.0);
+        let centre = run(0.0);
+        let high = run(1.0);
+        assert!(low.1 && low.0 < centre.0 - 20.0);
+        assert!(high.0 > centre.0 + 20.0);
+    }
+    #[test]
+    fn hud_only_has_score_and_target_text() {
+        let mut g = Game::new(1280.0, 720.0);
+        g.score = 12;
+        for (target, expected) in [
+            (Target::Red, "红"),
+            (Target::Color, "彩"),
+            (Target::Clearing(2), "彩"),
         ] {
-            assert!(
-                g.scenery(language)
-                    .iter()
-                    .any(|p| matches!(p,Primitive::Text{text,..} if text.contains(expected)))
-            );
-            assert_eq!(g.score, -4);
+            g.target = target;
+            let texts = g
+                .scenery(Language::Chinese)
+                .into_iter()
+                .filter_map(|p| {
+                    if let Primitive::Text { text, .. } = p {
+                        Some(text)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(texts, vec!["12".to_string(), expected.to_string()]);
         }
     }
-
     #[test]
     fn rack_and_rollback() {
         let mut g = Game::new(1280., 720.);
@@ -670,6 +929,7 @@ mod tests {
         assert!(g.begin(original));
         g.aim(Point::new(original.x - 80., original.y));
         g.release();
+        g.shoot();
         g.update(0.1);
         g.hide();
         assert_eq!(g.balls[0].p, original);
@@ -683,12 +943,13 @@ mod tests {
             assert!(
                 g.scenery(Language::English)
                     .iter()
-                    .any(|p| matches!(p,Primitive::Text{text,..} if text.contains("Any colour")))
+                    .any(|p| matches!(p,Primitive::Text{text,..} if text=="Colour"))
             );
             let cue = g.balls[0].p;
             assert!(g.begin(cue));
             g.aim(Point::new(cue.x - 50.0, cue.y));
             g.release();
+            g.shoot();
             g.first = Some(Game::value(index));
             g.potted = vec![index];
             g.balls[index].live = false;
@@ -704,7 +965,6 @@ mod tests {
         g.balls[17].live = false;
         g.settle();
         assert_eq!(g.score, 0);
-        assert!(matches!(g.message, Feedback::Foul(_)));
         g.target = Target::Color;
         g.first = Some(2);
         g.potted = vec![16, 21];
@@ -822,10 +1082,12 @@ mod tests {
             let mut g = Game::new(1280.0, 720.0);
             let before = g.balls.clone();
             let cue = Point::new(200.0, 360.0);
+            g.aim_point = Point::new(1000.0, 360.0);
             assert!(g.place_icon(0, cue));
             g.begin(cue);
             g.aim(Point::new(cue.x - pull, cue.y));
             g.release();
+            g.shoot();
             for _ in 0..360 {
                 g.update(STEP);
             }
@@ -856,6 +1118,7 @@ mod tests {
             b.live = false;
         }
         g.balls[0] = Ball::new(Point::new(200.0, 300.0));
+        g.aim_point = Point::new(1000.0, 300.0);
         g.balls[1] = Ball::new(Point::new(350.0, 300.0));
         assert!(g.begin(g.balls[0].p));
         g.aim(Point::new(190.0, 300.0));
@@ -868,9 +1131,10 @@ mod tests {
         let mut body = g.balls[0].clone();
         body.v = g.velocity();
         assert!((speed(body.v) - MAX_SPEED).abs() < 0.01);
-        let hit = g.predict_leg(body, 0, 320.0, None);
+        let hit = g.predict_leg(body.clone(), 0, 320.0, None, Spin::launch(body.v, g.tip));
         assert_eq!(hit.other.as_ref().unwrap().0, 1);
         g.release();
+        g.shoot();
         for _ in 0..100 {
             g.update(STEP);
             if g.first.is_some() {
@@ -882,14 +1146,16 @@ mod tests {
         g.hide();
         g.begin(g.balls[0].p);
         g.aim_line = false;
-        assert!(
-            !g.objects(&[], Language::English)
-                .iter()
-                .any(|p| matches!(p, Primitive::Line { .. }))
-        );
+        assert!(!g.objects(&[], Language::English).iter().any(|p| matches!(
+            p,
+            Primitive::Line {
+                color: 0xb0a0a4aa,
+                ..
+            }
+        )));
         let mut wall = Ball::new(Point::new(60.0, 200.0));
         wall.v = Point::new(-400.0, 60.0);
-        let hit = g.predict_leg(wall, 0, 100.0, None);
+        let hit = g.predict_leg(wall.clone(), 0, 100.0, None, Spin::launch(wall.v, g.tip));
         assert!(hit.contact && hit.other.is_none() && hit.end.v.x > 0.0);
     }
     #[test]
@@ -899,6 +1165,7 @@ mod tests {
             b.live = false;
         }
         g.balls[0] = Ball::new(Point::new(200.0, 300.0));
+        g.aim_point = Point::new(1000.0, 300.0);
         g.balls[1] = Ball::new(Point::new(850.0, 300.0));
         g.begin(g.balls[0].p);
         let endpoint = |out: &[Primitive]| {
@@ -919,7 +1186,7 @@ mod tests {
             endpoint(&low) < 810.0,
             "weak shot must not invent an impact"
         );
-        g.aim(Point::new(140.0, 300.0));
+        g.aim(Point::new(125.0, 300.0));
         let mut medium = vec![];
         g.preview(&mut medium);
         assert!(
@@ -929,7 +1196,12 @@ mod tests {
         g.aim(Point::new(200.0 - MAX_PULL, 300.0));
         let mut high = vec![];
         g.preview(&mut high);
-        assert!(endpoint(&high) > endpoint(&medium) + 100.0);
+        assert!(
+            endpoint(&high) > endpoint(&medium) + 100.0,
+            "high {} medium {}",
+            endpoint(&high),
+            endpoint(&medium)
+        );
         assert!(endpoint(&high) <= 850.0 + 400.0);
     }
     #[test]

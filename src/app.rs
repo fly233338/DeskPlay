@@ -25,6 +25,9 @@ enum Selection {
     GoalHockey,
 }
 impl Selection {
+    fn uses_keyboard(self) -> bool {
+        matches!(self, Self::Blocks | Self::Snooker)
+    }
     const ALL: &'static [Self] = &[
         Self::Basketball,
         Self::Snooker,
@@ -129,7 +132,7 @@ impl Game {
     fn needs_tick(&self) -> bool {
         match self {
             Self::Basketball(g) => g.game.phase == basketball::Phase::Flying,
-            Self::Snooker(g) => g.moving(),
+            Self::Snooker(g) => g.needs_tick(),
             Self::Curling(g) => g.moving(),
             Self::Blocks(g) => g.needs_tick(),
             Self::Bowling(g) => g.needs_tick(),
@@ -158,13 +161,17 @@ impl Game {
         }
     }
     fn key(&mut self, key: GameKey, down: bool) {
-        if let Self::Blocks(g) = self {
-            g.key(key, down);
+        match self {
+            Self::Blocks(g) => g.key(key, down),
+            Self::Snooker(g) => g.key(key, down),
+            _ => {}
         }
     }
     fn focus(&mut self, focused: bool) {
-        if let Self::Blocks(g) = self {
-            g.focus(focused);
+        match self {
+            Self::Blocks(g) => g.focus(focused),
+            Self::Snooker(g) => g.focus(focused),
+            _ => {}
         }
     }
     fn relative_aim(&self) -> bool {
@@ -300,7 +307,7 @@ impl App {
         platform.release_capture();
         self.invalidate();
         platform.status(if paused { Text::Paused } else { Text::Playing });
-        if !paused && self.game.selection() == Selection::Blocks {
+        if !paused && self.game.selection().uses_keyboard() {
             platform.focus_game();
         }
     }
@@ -317,7 +324,7 @@ impl App {
             self.game.configure(self.configuration);
             self.invalidate();
         }
-        platform.keyboard_input(self.game.selection() == Selection::Blocks);
+        platform.keyboard_input(self.game.selection().uses_keyboard());
         Ok(())
     }
     fn start_selected(&mut self, platform: &mut Platform) -> windows::core::Result<()> {
@@ -374,7 +381,7 @@ impl App {
                 session.render(platform, self.configuration, &self.icons)?
             }
             Game::Snooker(g) => {
-                if self.scene_dirty {
+                if self.scene_dirty | g.take_scene_dirty() {
                     platform.set_scene(&g.scenery(language))?;
                 }
                 platform.draw_objects(&g.objects(&self.icons, language))?;
@@ -485,6 +492,10 @@ pub fn run() -> windows::core::Result<()> {
             }
             Event::Key(key, down) if app.active && !app.suspended && !app.paused => {
                 app.game.key(key, down);
+                if down && key == GameKey::Space && app.game.selection() == Selection::Snooker {
+                    platform.release_capture();
+                }
+                app.scene_dirty = true;
                 redraw = true;
             }
             Event::GameFocus(focused) if app.active && !app.suspended && !app.paused => {
@@ -659,7 +670,7 @@ pub fn run() -> windows::core::Result<()> {
             if restack {
                 platform.restore_layers()?;
                 platform.sync_layers();
-                if app.game.selection() == Selection::Blocks
+                if app.game.selection().uses_keyboard()
                     && !app.paused
                     && platform.desktop_is_foreground()
                 {
@@ -696,6 +707,7 @@ mod tests {
             g.begin(p);
             g.aim(Point::new(p.x - 140.0, p.y));
             g.release();
+            g.key(GameKey::Space, true);
             g.update(0.05);
         }
         let snapshot = if let Game::Snooker(g) = &app.game {
@@ -733,6 +745,7 @@ mod tests {
             assert!(s.begin(p));
             s.aim(Point::new(p.x - 80., p.y));
             s.release();
+            s.key(GameKey::Space, true);
         }
         assert!(g.needs_tick());
         g.hide();
@@ -757,6 +770,7 @@ mod tests {
                     assert!(s.begin(p));
                     s.aim(Point::new(p.x - 60.0, p.y));
                     s.release();
+                    s.key(GameKey::Space, true);
                 }
                 Game::Blocks(s) => s.score = 12,
                 Game::Bowling(s) => s.score = 12,
@@ -820,6 +834,9 @@ mod tests {
             assert!(game.begin(target));
             game.aim(Point::new(target.x - 80.0, target.y));
             game.release();
+            if matches!(game, Game::Snooker(_)) {
+                game.key(GameKey::Space, true);
+            }
             assert!(game.needs_tick());
             assert!(game.movable_icons().unwrap().is_empty());
         }

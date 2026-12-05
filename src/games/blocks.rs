@@ -245,6 +245,9 @@ impl Game {
         self.spawn();
     }
     pub fn key(&mut self, key: GameKey, down: bool) {
+        if key == GameKey::Shift {
+            return;
+        }
         let i = key as usize;
         if !down {
             self.held[i] = false;
@@ -255,6 +258,7 @@ impl Game {
         }
         self.held[i] = true;
         match key {
+            GameKey::Shift => {}
             GameKey::Left => {
                 self.shift(-1, 0);
                 self.repeat = 0.18;

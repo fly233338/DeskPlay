@@ -10,6 +10,7 @@ pub enum GameKey {
     Up,
     Down,
     Space,
+    Shift,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
