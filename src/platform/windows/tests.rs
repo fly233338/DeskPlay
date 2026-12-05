@@ -504,7 +504,7 @@ fn native_lifecycle_and_measurements() {
 #[test]
 #[ignore = "Offscreen native rendering benchmark and keyboard routing"]
 fn new_games_render_and_input_measurements() {
-    use crate::games::{blocks, goal_hockey, slingshot};
+    use crate::games::{angry_birds, blocks, goal_hockey};
     use std::sync::Arc;
     let mut platform = Platform::create(false).unwrap();
     let pixel_width = platform.area.rect.right - platform.area.rect.left;
@@ -523,12 +523,12 @@ fn new_games_render_and_input_measurements() {
     });
     let icons = vec![image.clone()];
     let mut blocks = blocks::Game::new(w, h);
-    let mut slingshot = slingshot::Game::new(w, h);
+    let mut angry_birds = angry_birds::Game::new(w, h);
     let mut hockey = goal_hockey::Game::new(w, h);
     for game in 0..3 {
         let scene = match game {
             0 => blocks.scenery(Language::English),
-            1 => slingshot.scenery(Language::English),
+            1 => angry_birds.scenery(Language::English),
             _ => hockey.scenery(&icons, Language::English),
         };
         platform.set_scene(&scene).unwrap();
@@ -541,8 +541,8 @@ fn new_games_render_and_input_measurements() {
                     blocks.objects(&icons, Language::English)
                 }
                 1 => {
-                    slingshot.update(1.0 / 60.0);
-                    slingshot.objects(&icons, Language::English)
+                    angry_birds.update(1.0 / 60.0);
+                    angry_birds.objects(&icons, Language::English)
                 }
                 _ => {
                     hockey.update(1.0 / 60.0);

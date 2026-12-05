@@ -186,7 +186,11 @@ impl SettingsWindow {
         let language = locale::current();
         set_text(
             self.window.0,
-            &format!("{} · {}", self.page.title, language.text(Text::Settings)),
+            &format!(
+                "{} · {}",
+                language.game_name(self.page.title),
+                language.text(Text::Settings)
+            ),
         );
         set_text(self.shortcut, &self.draft.shortcut.label());
         set_text(self.language, self.draft.language.label(language));

@@ -3,7 +3,7 @@ mod basketball_session;
 mod hockey_session;
 mod settings;
 use crate::{
-    games::{basketball, blocks, curling, slingshot, snooker},
+    games::{angry_birds, basketball, blocks, curling, snooker},
     platform::windows::{DesktopVisibility, Event, Platform},
     shared::{
         GameKey, Icon, Point,
@@ -21,7 +21,7 @@ enum Selection {
     Snooker,
     Curling,
     Blocks,
-    Slingshot,
+    AngryBirds,
     GoalHockey,
 }
 impl Selection {
@@ -33,7 +33,7 @@ impl Selection {
         Self::Snooker,
         Self::Curling,
         Self::Blocks,
-        Self::Slingshot,
+        Self::AngryBirds,
         Self::GoalHockey,
     ];
     fn cycle(self, direction: i32) -> Self {
@@ -58,9 +58,9 @@ impl Selection {
                 help: Some(crate::shared::language::Text::StackHelp),
                 options: &[],
             },
-            Self::Slingshot => SettingsPage {
-                title: "Slingshot",
-                help: Some(crate::shared::language::Text::SlingshotHelp),
+            Self::AngryBirds => SettingsPage {
+                title: "Angry Birds",
+                help: Some(crate::shared::language::Text::AngryBirdsHelp),
                 options: &[],
             },
             Self::GoalHockey => SettingsPage {
@@ -85,7 +85,7 @@ enum Game {
     Snooker(snooker::Game),
     Curling(curling::Game),
     Blocks(Box<blocks::Game>),
-    Slingshot(slingshot::Game),
+    AngryBirds(angry_birds::Game),
     GoalHockey(HockeySession),
 }
 impl Game {
@@ -95,7 +95,7 @@ impl Game {
             Self::Snooker(_) => Selection::Snooker,
             Self::Curling(_) => Selection::Curling,
             Self::Blocks(_) => Selection::Blocks,
-            Self::Slingshot(_) => Selection::Slingshot,
+            Self::AngryBirds(_) => Selection::AngryBirds,
             Self::GoalHockey(_) => Selection::GoalHockey,
         }
     }
@@ -106,7 +106,7 @@ impl Game {
             Selection::Snooker => Self::Snooker(snooker::Game::new(w, h)),
             Selection::Curling => Self::Curling(curling::Game::new(w, h)),
             Selection::Blocks => Self::Blocks(Box::new(blocks::Game::new(w, h))),
-            Selection::Slingshot => Self::Slingshot(slingshot::Game::new(w, h)),
+            Selection::AngryBirds => Self::AngryBirds(angry_birds::Game::new(w, h)),
             Selection::GoalHockey => Self::GoalHockey(HockeySession::new(w, h)),
         }
     }
@@ -132,7 +132,7 @@ impl Game {
             }
             Self::Curling(g) => g.low_sensitivity = settings.curling_low,
             Self::GoalHockey(g) => g.game.configure(settings.hockey_difficulty),
-            Self::Blocks(_) | Self::Slingshot(_) => {}
+            Self::Blocks(_) | Self::AngryBirds(_) => {}
         }
     }
     fn needs_tick(&self) -> bool {
@@ -141,7 +141,7 @@ impl Game {
             Self::Snooker(g) => g.needs_tick(),
             Self::Curling(g) => g.moving(),
             Self::Blocks(g) => g.needs_tick(),
-            Self::Slingshot(g) => g.needs_tick(),
+            Self::AngryBirds(g) => g.needs_tick(),
             Self::GoalHockey(g) => g.game.needs_tick(),
         }
     }
@@ -149,21 +149,21 @@ impl Game {
         match self {
             Self::Basketball(g) => Some(g.game.movable_icons()),
             Self::Snooker(g) => Some(g.movable_icons()),
-            Self::Curling(_) | Self::Blocks(_) | Self::Slingshot(_) | Self::GoalHockey(_) => None,
+            Self::Curling(_) | Self::Blocks(_) | Self::AngryBirds(_) | Self::GoalHockey(_) => None,
         }
     }
     fn place_icon(&mut self, id: usize, p: Point) -> bool {
         match self {
             Self::Basketball(g) => g.game.place_icon(id, p),
             Self::Snooker(g) => g.place_icon(id, p),
-            Self::Curling(_) | Self::Blocks(_) | Self::Slingshot(_) | Self::GoalHockey(_) => false,
+            Self::Curling(_) | Self::Blocks(_) | Self::AngryBirds(_) | Self::GoalHockey(_) => false,
         }
     }
     fn restore_icon(&mut self, id: usize, p: Point) {
         match self {
             Self::Basketball(g) => g.game.restore_icon(id, p),
             Self::Snooker(g) => g.restore_icon(id, p),
-            Self::Curling(_) | Self::Blocks(_) | Self::Slingshot(_) | Self::GoalHockey(_) => {}
+            Self::Curling(_) | Self::Blocks(_) | Self::AngryBirds(_) | Self::GoalHockey(_) => {}
         }
     }
     fn key(&mut self, key: GameKey, down: bool) {
@@ -193,7 +193,7 @@ impl Game {
             Self::Snooker(g) => g.begin(p),
             Self::Curling(g) => g.begin(p),
             Self::Blocks(g) => g.begin(p),
-            Self::Slingshot(g) => g.begin(p),
+            Self::AngryBirds(g) => g.begin(p),
             Self::GoalHockey(g) => g.game.begin(p),
         }
     }
@@ -207,7 +207,7 @@ impl Game {
             Self::Snooker(g) => g.aim(p),
             Self::Curling(g) => g.aim(p),
             Self::Blocks(g) => g.aim(p),
-            Self::Slingshot(g) => g.aim(p),
+            Self::AngryBirds(g) => g.aim(p),
             Self::GoalHockey(g) => g.game.aim(p),
         }
     }
@@ -217,7 +217,7 @@ impl Game {
             Self::Snooker(g) => g.release(),
             Self::Curling(g) => g.release(),
             Self::Blocks(g) => g.release(),
-            Self::Slingshot(g) => g.release(),
+            Self::AngryBirds(g) => g.release(),
             Self::GoalHockey(g) => g.game.release(),
         }
     }
@@ -227,7 +227,7 @@ impl Game {
             Self::Snooker(g) => g.cancel(),
             Self::Curling(g) => g.cancel(),
             Self::Blocks(g) => g.cancel(),
-            Self::Slingshot(g) => g.cancel(),
+            Self::AngryBirds(g) => g.cancel(),
             Self::GoalHockey(g) => g.game.cancel(),
         }
     }
@@ -237,7 +237,7 @@ impl Game {
             Self::Snooker(g) => g.hide(),
             Self::Curling(g) => g.hide(),
             Self::Blocks(g) => g.hide(),
-            Self::Slingshot(g) => g.hide(),
+            Self::AngryBirds(g) => g.hide(),
             Self::GoalHockey(g) => g.game.hide(),
         }
     }
@@ -247,7 +247,7 @@ impl Game {
             Self::Snooker(g) => g.restart(),
             Self::Curling(g) => g.restart(),
             Self::Blocks(g) => g.restart(),
-            Self::Slingshot(g) => g.restart(),
+            Self::AngryBirds(g) => g.restart(),
             Self::GoalHockey(g) => g.game.restart(),
         }
     }
@@ -257,7 +257,7 @@ impl Game {
             Self::Snooker(g) => g.update(dt),
             Self::Curling(g) => g.update(dt),
             Self::Blocks(g) => g.update(dt),
-            Self::Slingshot(g) => g.update(dt),
+            Self::AngryBirds(g) => g.update(dt),
             Self::GoalHockey(g) => g.game.update(dt),
         }
     }
@@ -267,7 +267,7 @@ impl Game {
             Self::Snooker(g) => g.resize(w, h),
             Self::Curling(g) => g.resize(w, h),
             Self::Blocks(g) => g.resize(w, h),
-            Self::Slingshot(g) => g.resize(w, h),
+            Self::AngryBirds(g) => g.resize(w, h),
             Self::GoalHockey(g) => g.game.resize(w, h),
         }
     }
@@ -277,7 +277,7 @@ impl Game {
             Self::Snooker(g) => g.dimensions(),
             Self::Curling(g) => g.dimensions(),
             Self::Blocks(g) => g.dimensions(),
-            Self::Slingshot(g) => g.dimensions(),
+            Self::AngryBirds(g) => g.dimensions(),
             Self::GoalHockey(g) => g.game.dimensions(),
         }
     }
@@ -405,7 +405,7 @@ impl App {
                 }
                 platform.draw_objects(&g.objects(&self.icons, language))?;
             }
-            Game::Slingshot(g) => {
+            Game::AngryBirds(g) => {
                 if self.scene_dirty {
                     platform.set_scene(&g.scenery(language))?;
                 }
@@ -820,7 +820,7 @@ mod tests {
                     s.key(GameKey::Space, true);
                 }
                 Game::Blocks(s) => s.score = 12,
-                Game::Slingshot(s) => s.score = 12,
+                Game::AngryBirds(s) => s.score = 12,
                 Game::GoalHockey(s) => s.game.scores = [2, 3],
                 Game::Curling(s) => {
                     s.thrown = 4;
@@ -837,7 +837,7 @@ mod tests {
                     assert_eq!(s.balls.iter().filter(|b| b.live).count(), 22);
                 }
                 Game::Blocks(s) => assert_eq!(s.score, 0),
-                Game::Slingshot(s) => assert_eq!(s.score, 0),
+                Game::AngryBirds(s) => assert_eq!(s.score, 0),
                 Game::GoalHockey(s) => assert_eq!(s.game.scores, [0, 0]),
                 Game::Curling(s) => {
                     assert_eq!(s.score, 0);
@@ -899,7 +899,7 @@ mod tests {
     fn new_game_hide_resize_and_settings() {
         for selected in [
             Selection::Blocks,
-            Selection::Slingshot,
+            Selection::AngryBirds,
             Selection::GoalHockey,
         ] {
             let mut game = Game::new(selected, 1280.0, 720.0);
@@ -924,7 +924,7 @@ mod tests {
                     Game::Snooker(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::Curling(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::Blocks(g) => (g.scenery(language), g.objects(&[], language)),
-                    Game::Slingshot(g) => (g.scenery(language), g.objects(&[], language)),
+                    Game::AngryBirds(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::GoalHockey(g) => {
                         (g.game.scenery(&[], language), g.game.objects(&[], language))
                     }

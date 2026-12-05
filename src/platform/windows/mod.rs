@@ -1046,7 +1046,9 @@ impl Platform {
             panel::running().map_or_else(
                 || self.language().text(value).to_string(),
                 |i| {
-                    let name = crate::shared::language::GAME_NAMES[i];
+                    let name = self
+                        .language()
+                        .game_name(crate::shared::language::GAME_NAMES[i]);
                     if value == Text::Playing {
                         self.language().format(Text::NowPlaying, &[&name])
                     } else {

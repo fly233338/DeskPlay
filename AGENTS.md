@@ -1,6 +1,6 @@
 # Project Overview
 
-**DeskPlay** is a lightweight, open-source collection of desktop toys that turn desktop icons into interactive game objects. Target Windows 10/11 first. Implement **Basketball**, **Snooker**, **Curling**, **Stack**, **Slingshot**, and **Hotkey**. Use these plain game names without an `Icon` prefix.
+**DeskPlay** is a lightweight, open-source collection of desktop toys that turn desktop icons into interactive game objects. Target Windows 10/11 first. Implement **Basketball**, **Snooker**, **Curling**, **Stack**, **Angry Birds** (愤怒的小鸟 in Chinese), and **Hotkey**. Use these plain game names without an `Icon` prefix.
 
 ## Workflow
 
@@ -49,7 +49,7 @@ src/
     snooker.rs            # Snooker
     curling.rs            # Curling
     blocks.rs             # Falling desktop-icon blocks
-    slingshot.rs          # Slingshot launches and destructible icon buildings
+    angry_birds.rs          # Bird launches and destructible icon buildings
     goal_hockey.rs         # Paddle-based air hockey and local AI
 tests/                    # Integration tests, when needed
 ```

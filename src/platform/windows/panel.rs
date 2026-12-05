@@ -263,7 +263,7 @@ fn card(index: usize, scale: f32) -> Result<Surface> {
     background(surface.dc, surface.size().0, surface.size().1);
     text(
         surface.dc,
-        GAME_NAMES[index],
+        locale::current().game_name(GAME_NAMES[index]),
         rect(scale, 0.0, 5.0, 208.0, 28.0),
         17.0,
         scale,
@@ -439,7 +439,11 @@ fn settings_content(dc: HDC, scale: f32) {
     );
     text(
         dc,
-        &format!("{} · {}", page.title, language.text(Text::Settings)),
+        &format!(
+            "{} · {}",
+            language.game_name(page.title),
+            language.text(Text::Settings)
+        ),
         rect(scale, 20.0, 18.0, 286.0, 28.0),
         18.0,
         scale,

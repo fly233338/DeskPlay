@@ -57,7 +57,8 @@ pub enum Text {
     SnookerHelp,
     CurlingHelp,
     StackHelp,
-    SlingshotHelp,
+    AngryBirdsHelp,
+    AngryBirdsName,
     HockeyHelp,
 
     Continue,
@@ -108,15 +109,14 @@ pub enum Text {
     SnookerHint,
     CurlingHint,
     StackHint,
-    SlingshotHint,
+    AngryBirdsHint,
     HotkeyHint,
     Score,
     NextPiece,
     StackPaused,
     StackOver,
-    SlingshotProgress,
-    SlingshotWon,
-    SlingshotLost,
+    AngryBirdsProgress,
+    AngryBirdsLost,
     CurlingProgress,
     CurlingFinished,
     HockeyScore,
@@ -129,8 +129,16 @@ pub enum Text {
     Red,
 }
 impl Language {
+    pub fn game_name(self, name: &'static str) -> &'static str {
+        if name == "Angry Birds" {
+            self.text(Text::AngryBirdsName)
+        } else {
+            name
+        }
+    }
     pub fn text(self, key: Text) -> &'static str {
         let (zh, en) = match key {
+            Text::AngryBirdsName => ("愤怒的小鸟", "Angry Birds"),
             Text::CommonHelp => (
                 "Esc 返回桌面；R 或 Ctrl+Alt+R 重新开始。暂停保留当前进度，隐藏会撤回未完成的操作。真实桌面图标和文件不会移动。",
                 "Esc returns to the desktop; R or Ctrl+Alt+R restarts. Pause preserves progress; hiding rolls back an unfinished action. Real desktop icons and files never move.",
@@ -151,9 +159,9 @@ impl Language {
                 "← → 移动，↑ 旋转，↓ 加速下落，空格直接落下。填满一行即可消除，堆到顶部结束。右侧显示下一个方块。",
                 "Left/Right move, Up rotates, Down soft-drops, and Space hard-drops. Complete rows to clear them; reaching the top ends the game. The next piece appears on the right.",
             ),
-            Text::SlingshotHelp => (
-                "左侧图标是鸟，带绿色小标记的是猪，其余图标组成建筑。把鸟向后拉，松手发射，虚线提示抛物线。每关 3 次，撞击猪或让建筑倒塌砸中猪，清空全部猪过关。三次用完且运动停止后结算。结算后点击继续，建筑、位置和图标重新随机。",
-                "The left icon is the bird; green markers identify pigs, and the other icons form buildings. Pull the bird backward and release; dots preview its arc. Each level has three birds. Hit pigs directly or topple buildings onto them. Clear all pigs to win; otherwise the level ends when all three birds and motion are finished. Click after the result for new buildings, positions and icons.",
+            Text::AngryBirdsHelp => (
+                "左侧图标是鸟，带绿色小标记的是猪，其余图标组成建筑。把鸟向后拉，松手发射，虚线提示抛物线。每关 3 次，撞击猪或让建筑倒塌砸中猪，每次发射后固定 3 秒换下一只鸟，并停止剩余物体的运动。清空全部猪立即自动进入下一关，建筑、位置和图标重新随机。三次用完未过关时按 R 重开。暂停会暂停计时。",
+                "The left icon is the bird; green markers identify pigs, and the other icons form buildings. Pull the bird backward and release; dots preview its arc. Each level has three birds. Hit pigs directly or topple buildings onto them. A new bird is ready three seconds after launch, and remaining motion stops. Clearing all pigs immediately generates the next level with new buildings, positions and icons. After three unsuccessful birds, press R to restart. Pause freezes the countdown.",
             ),
             Text::HockeyHelp => (
                 "拖动左侧球拍，守住左侧球门，把冰球打进右侧球门。双方交替发球，共 10 球，进球多者获胜。球门两根图标门柱之间是有效开口，球必须完整越过门线。冰球会持续减速，击打可重新加速。难度控制电脑反应、速度和误差。",
@@ -216,15 +224,14 @@ impl Language {
             Text::SnookerHint => ("147!", "147!"),
             Text::CurlingHint => ("滑，滑，滑", "Slide, slide, slide"),
             Text::StackHint => ("消除", "Clear"),
-            Text::SlingshotHint => ("拉弓，拆塔", "Pull, launch, topple"),
+            Text::AngryBirdsHint => ("拉弓，拆塔", "Pull, launch, topple"),
             Text::HotkeyHint => ("推挡，反弹", "Push, bounce"),
             Text::Score => ("得分 {0}", "Score {0}"),
             Text::NextPiece => ("下一个", "Next"),
             Text::StackPaused => ("暂停了", "Paused"),
             Text::StackOver => ("堆满了", "Game over"),
-            Text::SlingshotProgress => ("剩余 {0} 次 · 目标 {1}", "Birds {0} · Pigs {1}"),
-            Text::SlingshotWon => ("过关！点击继续", "Cleared! Click to continue"),
-            Text::SlingshotLost => ("再试一次？点击继续", "Out of birds. Click to continue"),
+            Text::AngryBirdsProgress => ("剩余 {0} 次 · 目标 {1}", "Birds {0} · Pigs {1}"),
+            Text::AngryBirdsLost => ("未过关 · R 重开", "Out of birds · R to restart"),
             Text::CurlingProgress => ("第 {0}/4 次", "Throw {0}/4"),
             Text::CurlingFinished => ("{0} 分", "{0} points"),
             Text::HockeyScore => (
@@ -257,7 +264,7 @@ pub const GAME_NAMES: [&str; 6] = [
     "Snooker",
     "Curling",
     "Stack",
-    "Slingshot",
+    "Angry Birds",
     "Hotkey",
 ];
 pub const GAME_HINTS: [Text; 6] = [
@@ -265,7 +272,7 @@ pub const GAME_HINTS: [Text; 6] = [
     Text::SnookerHint,
     Text::CurlingHint,
     Text::StackHint,
-    Text::SlingshotHint,
+    Text::AngryBirdsHint,
     Text::HotkeyHint,
 ];
 #[cfg(test)]

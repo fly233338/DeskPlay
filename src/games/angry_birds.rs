@@ -235,7 +235,6 @@ pub struct Game {
     shots: u8,
     flying: bool,
     finished: bool,
-    quiet: f32,
     time: f32,
     accumulator: f32,
     snapshot: Option<Snapshot>,
@@ -254,7 +253,6 @@ impl Game {
             shots: 0,
             flying: false,
             finished: false,
-            quiet: 0.0,
             time: 0.0,
             accumulator: 0.0,
             snapshot: None,
@@ -406,7 +404,6 @@ impl Game {
     }
     pub fn begin(&mut self, p: Point) -> bool {
         if self.finished {
-            self.level();
             return false;
         }
         if self.flying || p.distance(self.anchor) > 24.0 * self.scale() {
@@ -446,7 +443,6 @@ impl Game {
         bird.v = v;
         self.shots += 1;
         self.flying = true;
-        self.quiet = 0.0;
         self.time = 0.0;
         self.accumulator = 0.0;
     }
@@ -505,32 +501,33 @@ impl Game {
         }
     }
     pub fn update(&mut self, dt: f32) {
-        if !self.flying || dt > 0.25 {
+        if !self.flying {
             return;
         }
-        self.accumulator += dt.max(0.0);
+        let elapsed = dt.max(0.0);
+        self.time += elapsed;
+        // A delayed frame must not postpone the three-second handoff. Bound only
+        // the catch-up simulation; pause does not call update, so it freezes time.
+        self.accumulator += elapsed.min(0.25);
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
-            self.time += STEP;
             self.step(true);
-            let still = self
-                .bodies
-                .iter()
-                .filter(|b| b.live && b.inv_mass > 0.0)
-                .all(|b| length(b.v) < 12.0 * self.scale() && b.spin.abs() < 0.15);
-            self.quiet = if still { self.quiet + STEP } else { 0.0 };
-            if self.quiet > 0.5 || self.time > 10.0 {
-                for b in &mut self.bodies {
-                    b.v = Point::default();
-                    b.spin = 0.0;
-                }
-                self.flying = false;
-                self.snapshot = None;
-                self.finished = self.pigs() == 0 || self.shots >= 3;
-                if !self.finished {
-                    self.bird();
-                }
-                break;
+            if self.pigs() == 0 {
+                self.level();
+                return;
+            }
+        }
+        if self.time >= 3.0 - 0.0001 {
+            for body in &mut self.bodies {
+                body.v = Point::default();
+                body.spin = 0.0;
+            }
+            self.flying = false;
+            self.snapshot = None;
+            self.accumulator = 0.0;
+            self.finished = self.shots >= 3;
+            if !self.finished {
+                self.bird();
             }
         }
     }
@@ -635,27 +632,12 @@ impl Game {
         out.push(Primitive::Text {
             at: Point::new(64.0, 16.0),
             text: if self.finished {
-                language
-                    .text(if self.pigs() == 0 {
-                        Text::SlingshotWon
-                    } else {
-                        Text::SlingshotLost
-                    })
-                    .into()
+                language.text(Text::AngryBirdsLost).into()
             } else {
-                language.format(Text::SlingshotProgress, &[&(3 - self.shots), &self.pigs()])
+                language.format(Text::AngryBirdsProgress, &[&(3 - self.shots), &self.pigs()])
             },
             size: 16.0,
         });
-        // The result is a compact clickable target, including when all pigs disappeared.
-        if self.finished {
-            out.push(Primitive::Circle {
-                center: self.anchor,
-                radius: 22.0 * s,
-                color: 0xff8dcf88,
-                width: 2.0,
-            });
-        }
         out
     }
 }
@@ -698,12 +680,36 @@ mod tests {
                     g.aim(add(g.anchor, Point::new(50.0, 0.0)));
                     g.release();
                 }
-                for _ in 0..1300 {
+                for _ in 0..359 {
                     g.update(1.0 / 120.0);
                 }
+                assert!(g.needs_tick());
+                g.update(1.0 / 120.0);
                 assert!(!g.needs_tick());
+                assert!(
+                    g.bodies
+                        .iter()
+                        .all(|b| b.v == Point::default() && b.spin == 0.0)
+                );
             }
             assert!(g.finished);
+            assert!(!g.begin(g.anchor));
+            g.restart();
+            assert!(g.begin(g.anchor));
+            g.aim(add(g.anchor, Point::new(50.0, 0.0)));
+            g.release();
+            g.update(3.1);
+            assert!(!g.needs_tick() && g.shots == 1);
+            assert!(g.begin(g.anchor));
+            g.aim(add(g.anchor, Point::new(50.0, 0.0)));
+            g.release();
+            for b in &mut g.bodies {
+                if b.kind == Kind::Pig {
+                    b.live = false;
+                }
+            }
+            g.update(STEP);
+            assert!(!g.needs_tick() && g.shots == 0 && g.pigs() >= 3 && !g.finished);
         }
     }
 }
