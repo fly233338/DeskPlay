@@ -1,10 +1,12 @@
+use super::locale;
 use super::renderer::Surface;
+use crate::shared::language::Text;
 use windows::{
     Win32::{
         Foundation::*,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
-    core::{Result, w},
+    core::Result,
 };
 pub const MESSAGE: u32 = WM_APP + 10;
 pub struct Tray {
@@ -47,7 +49,7 @@ impl Tray {
         let mut data = self.data;
         data.uFlags = NIF_INFO;
         copy("DeskPlay", &mut data.szInfoTitle);
-        copy("DeskPlay is in the tray.", &mut data.szInfo);
+        copy(locale::current().text(Text::TrayNotice), &mut data.szInfo);
         data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
@@ -58,21 +60,30 @@ impl Tray {
             let Ok(menu) = CreatePopupMenu() else {
                 return 0;
             };
-            for (id, title) in [
-                (100, w!("Open")),
-                (101, if active { w!("Hide") } else { w!("Play") }),
-                (102, w!("Restart\tCtrl+Alt+R")),
-                (103, w!("Settings")),
+            let language = locale::current();
+            for (id, key, shortcut) in [
+                (100, Text::Open, ""),
+                (101, if active { Text::Hide } else { Text::Play }, ""),
+                (102, Text::Restart, "\tCtrl+Alt+R"),
+                (103, Text::Settings, ""),
             ] {
+                let title: Vec<_> = format!("{}{}", language.text(key), shortcut)
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
                 let flags = if id == 102 && !active {
                     MF_STRING | MF_GRAYED
                 } else {
                     MF_STRING
                 };
-                let _ = AppendMenuW(menu, flags, id, title);
+                let _ = AppendMenuW(menu, flags, id, windows::core::PCWSTR(title.as_ptr()));
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, 104, w!("Exit\tCtrl+Alt+Q"));
+            let exit: Vec<_> = format!("{}\tCtrl+Alt+Q", language.text(Text::Exit))
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let _ = AppendMenuW(menu, MF_STRING, 104, windows::core::PCWSTR(exit.as_ptr()));
             let mut point = POINT::default();
             let _ = GetCursorPos(&mut point);
             let _ = SetForegroundWindow(self.data.hWnd);

@@ -1,3 +1,4 @@
+use crate::shared::language::Text;
 mod basketball_session;
 mod settings;
 use crate::{
@@ -46,7 +47,7 @@ impl Selection {
                 options: &[SnookerAim, SnookerPenalty],
             },
             Self::Blocks => SettingsPage {
-                title: "Blocks",
+                title: "Stack",
                 options: &[],
             },
             Self::Bowling => SettingsPage {
@@ -54,7 +55,7 @@ impl Selection {
                 options: &[],
             },
             Self::GoalHockey => SettingsPage {
-                title: "Goal Hockey",
+                title: "Hotkey",
                 options: &[HockeyDifficulty],
             },
             Self::Curling => SettingsPage {
@@ -63,17 +64,11 @@ impl Selection {
             },
         }
     }
-    fn title(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Basketball => ("Basketball", "Take a shot."),
-            Self::Snooker => ("Snooker", "Make your break."),
-            Self::Curling => ("Curling", "Slide. Sweep. Settle."),
-            Self::Blocks => ("Blocks", "Drop. Rotate. Clear."),
-            Self::Bowling => ("Bowling", "Roll a strike."),
-            Self::GoalHockey => ("Goal Hockey", "Strike. Defend. Score."),
-        }
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|&v| v == self).unwrap()
     }
 }
+
 enum Game {
     Basketball(BasketballSession),
     Snooker(snooker::Game),
@@ -282,7 +277,7 @@ impl App {
                 if !platform.capture_relative(p) {
                     self.game.cancel();
                     platform.release_capture();
-                    platform.status("Mouse input unavailable");
+                    platform.status(Text::MouseUnavailable);
                 }
             } else {
                 platform.capture();
@@ -302,39 +297,40 @@ impl App {
         self.scene_dirty = true;
     }
     fn render(&mut self, platform: &mut Platform) -> windows::core::Result<()> {
+        let language = platform.language();
         match &mut self.game {
             Game::Basketball(session) => {
                 session.render(platform, self.configuration, &self.icons)?
             }
             Game::Snooker(g) => {
                 if self.scene_dirty {
-                    platform.set_scene(&g.scenery())?;
+                    platform.set_scene(&g.scenery(language))?;
                 }
-                platform.draw_objects(&g.objects(&self.icons))?;
+                platform.draw_objects(&g.objects(&self.icons, language))?;
             }
             Game::Blocks(g) => {
                 if self.scene_dirty {
-                    platform.set_scene(&g.scenery())?;
+                    platform.set_scene(&g.scenery(language))?;
                 }
-                platform.draw_objects(&g.objects(&self.icons))?;
+                platform.draw_objects(&g.objects(&self.icons, language))?;
             }
             Game::Bowling(g) => {
                 if self.scene_dirty {
-                    platform.set_scene(&g.scenery())?;
+                    platform.set_scene(&g.scenery(language))?;
                 }
-                platform.draw_objects(&g.objects(&self.icons))?;
+                platform.draw_objects(&g.objects(&self.icons, language))?;
             }
             Game::GoalHockey(g) => {
                 if self.scene_dirty {
-                    platform.set_scene(&g.scenery())?;
+                    platform.set_scene(&g.scenery(language))?;
                 }
-                platform.draw_objects(&g.objects(&self.icons))?;
+                platform.draw_objects(&g.objects(&self.icons, language))?;
             }
             Game::Curling(g) => {
                 if self.scene_dirty {
-                    platform.set_scene(&g.scenery())?;
+                    platform.set_scene(&g.scenery(language))?;
                 }
-                platform.draw_objects(&g.objects(&self.icons))?;
+                platform.draw_objects(&g.objects(&self.icons, language))?;
             }
         }
         self.scene_dirty = false;
@@ -370,6 +366,10 @@ pub fn run() -> windows::core::Result<()> {
         let mut restack = false;
         match event {
             Event::Quit => break,
+            Event::LanguageChanged => {
+                app.invalidate();
+                redraw = true;
+            }
             Event::SelectGame(direction) => {
                 app.hide(&mut platform);
                 app.selection = app.selection.cycle(direction);
@@ -383,15 +383,14 @@ pub fn run() -> windows::core::Result<()> {
                 let (w, h) = platform.dimensions();
                 app.game = Game::new(app.selection, w, h);
                 app.invalidate();
-                let (name, hint) = app.selection.title();
-                platform.game_title(name, hint);
-                platform.status("Ready");
+                platform.game_title(app.selection.index(), direction);
+                platform.status(Text::Ready);
             }
             Event::Play | Event::Toggle if !app.active && !app.starting => {
                 app.hide(&mut platform);
                 app.starting = true;
                 platform.refresh_icons();
-                platform.status("Opening…");
+                platform.status(Text::Opening);
                 if platform.show_desktop().is_err() {
                     app.starting = false;
                     platform.finish_start(true);
@@ -404,7 +403,7 @@ pub fn run() -> windows::core::Result<()> {
             }
             Event::Hide | Event::Toggle => {
                 app.hide(&mut platform);
-                platform.status("Hidden");
+                platform.status(Text::Hidden);
             }
             Event::StartExpired if app.starting => {
                 app.starting = false;
@@ -449,7 +448,7 @@ pub fn run() -> windows::core::Result<()> {
                         app.desktop = Some(guard);
                     } else {
                         app.active = false;
-                        platform.status("Desktop unavailable");
+                        platform.status(Text::DesktopUnavailable);
                     }
                     app.invalidate();
                     redraw = true;
@@ -459,7 +458,7 @@ pub fn run() -> windows::core::Result<()> {
             Event::DesktopChanged => {
                 app.hide(&mut platform);
                 app.invalidate();
-                platform.status("Ready");
+                platform.status(Text::Ready);
             }
             Event::Environment => {
                 app.cancel_placement();
@@ -480,6 +479,7 @@ pub fn run() -> windows::core::Result<()> {
                 if platform.save_settings(candidate, || settings::save(candidate)) {
                     app.configuration = candidate;
                     app.game.settings_changed();
+                    app.invalidate();
                     redraw = true;
                 }
             }
@@ -561,13 +561,13 @@ pub fn run() -> windows::core::Result<()> {
                         app.active = true;
                         app.suspended = false;
                         app.invalidate();
-                        platform.status("Playing");
+                        platform.status(Text::Playing);
                         redraw = true;
                         restack = true;
                     }
                     Err(_) => {
                         platform.finish_start(true);
-                        platform.status("Desktop unavailable");
+                        platform.status(Text::DesktopUnavailable);
                     }
                 }
             }
@@ -598,6 +598,7 @@ pub fn run() -> windows::core::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::language::Language;
     #[test]
     fn switching_and_interrupted_shot() {
         for (i, &game) in Selection::ALL.iter().enumerate() {
@@ -720,32 +721,35 @@ mod tests {
         }
     }
     #[test]
-    fn export_snooker_preview() {
-        let game = snooker::Game::new(1280., 720.);
-        let mut scene = game.scenery();
-        scene.extend(game.objects(&[]));
-        crate::platform::windows::export_scene_preview(&scene, &[]);
-        std::fs::copy("target/game-preview.bmp", "target/snooker-preview.bmp").unwrap();
-        let game = curling::Game::new(1280., 720.);
-        let mut scene = game.scenery();
-        scene.extend(game.objects(&[]));
-        crate::platform::windows::export_scene_preview(&scene, &[]);
-        std::fs::copy("target/game-preview.bmp", "target/curling-preview.bmp").unwrap();
-        for selected in [Selection::Blocks, Selection::Bowling, Selection::GoalHockey] {
-            let game = Game::new(selected, 1280.0, 720.0);
-            let (mut scene, objects, name) = match game {
-                Game::Blocks(g) => (g.scenery(), g.objects(&[]), "blocks"),
-                Game::Bowling(g) => (g.scenery(), g.objects(&[]), "bowling"),
-                Game::GoalHockey(g) => (g.scenery(), g.objects(&[]), "goal-hockey"),
-                _ => unreachable!(),
-            };
-            scene.extend(objects);
-            crate::platform::windows::export_scene_preview(&scene, &[]);
-            std::fs::copy(
-                "target/game-preview.bmp",
-                format!("target/{name}-preview.bmp"),
-            )
-            .unwrap();
+    fn export_localized_game_previews() {
+        for language in [Language::Chinese, Language::English] {
+            crate::platform::windows::preview_language(language);
+            for selected in Selection::ALL {
+                let game = Game::new(*selected, 1280.0, 720.0);
+                let (mut scene, objects) = match game {
+                    Game::Basketball(g) => (g.game.scenery(), vec![]),
+                    Game::Snooker(g) => (g.scenery(language), g.objects(&[], language)),
+                    Game::Curling(g) => (g.scenery(language), g.objects(&[], language)),
+                    Game::Blocks(g) => (g.scenery(language), g.objects(&[], language)),
+                    Game::Bowling(g) => (g.scenery(language), g.objects(&[], language)),
+                    Game::GoalHockey(g) => (g.scenery(language), g.objects(&[], language)),
+                };
+                scene.extend(objects);
+                crate::platform::windows::export_scene_preview(&scene, &[]);
+                std::fs::copy(
+                    "target/game-preview.bmp",
+                    format!(
+                        "target/game-{}-{}.bmp",
+                        if language == Language::Chinese {
+                            "zh"
+                        } else {
+                            "en"
+                        },
+                        selected.index()
+                    ),
+                )
+                .unwrap();
+            }
         }
     }
 }

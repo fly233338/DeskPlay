@@ -1,3 +1,4 @@
+use crate::shared::language::{Language, Text};
 use crate::shared::{Icon, Point, Primitive};
 use std::sync::Arc;
 const STEP: f32 = 1.0 / 240.0;
@@ -281,10 +282,10 @@ impl Game {
     pub fn dimensions(&self) -> (f32, f32) {
         (self.width, self.height)
     }
-    pub fn scenery(&self) -> Vec<Primitive> {
+    pub fn scenery(&self, _language: Language) -> Vec<Primitive> {
         vec![]
     }
-    pub fn objects(&self, icons: &[Arc<Icon>]) -> Vec<Primitive> {
+    pub fn objects(&self, icons: &[Arc<Icon>], language: Language) -> Vec<Primitive> {
         let mut out = vec![];
         for (i, b) in self.bodies.iter().enumerate() {
             if !b.live || (i == 0 && self.round == 10) {
@@ -339,20 +340,22 @@ impl Game {
         out.push(Primitive::Text {
             at: Point::new(18.0, 18.0),
             text: if self.round >= 10 {
-                format!("Finished - Score {} / 100   R: restart", self.score)
+                language.format(Text::BowlingFinished, &[&self.score])
             } else {
-                format!(
-                    "Round {} / 10   Ball {} / 2   Score {}",
-                    self.round + 1,
-                    self.attempt + 1,
-                    self.score
+                language.format(
+                    Text::BowlingProgress,
+                    &[&(self.round + 1), &(self.attempt + 1), &self.score],
                 )
             },
             size: 16.0,
         });
         out.push(Primitive::Text {
             at: Point::new(18.0, 44.0),
-            text: "Pull the ball back, release to bowl. Esc: desktop".into(),
+            text: format!(
+                "{} · {}",
+                language.text(Text::BowlingControls),
+                language.text(Text::Escape)
+            ),
             size: 14.0,
         });
         out

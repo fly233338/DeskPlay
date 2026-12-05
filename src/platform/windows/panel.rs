@@ -1,15 +1,18 @@
 use super::renderer::Surface;
+use super::{locale, settings_window};
+use crate::shared::language::{GAME_HINTS, GAME_NAMES, Text};
+use std::time::Instant;
 use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
         UI::{Controls::*, HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
     },
-    core::{Result, w},
+    core::{BOOL, Result},
 };
 
 pub const WIDTH: f32 = 320.0;
-pub const HEIGHT: f32 = 232.0;
+pub const HEIGHT: f32 = 252.0;
 const BACKGROUND: u32 = 0x111113;
 
 fn rgb(color: u32) -> COLORREF {
@@ -64,7 +67,7 @@ fn text(dc: HDC, value: &str, mut bounds: RECT, size: f32, scale: f32, color: u3
             CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY,
             0,
-            w!("Segoe UI"),
+            super::renderer::font_face(),
         );
         let previous = SelectObject(dc, font.into());
         SetBkMode(dc, TRANSPARENT);
@@ -101,58 +104,262 @@ fn background(dc: HDC, width: i32, height: i32) {
 thread_local! { static SHORTCUT: std::cell::RefCell<String> = std::cell::RefCell::new("Ctrl+Alt+Z".into()); }
 pub fn set_shortcut(value: &str) {
     SHORTCUT.with_borrow_mut(|s| *s = value.to_owned());
+    invalidate();
 }
-thread_local! { static GAME: std::cell::RefCell<(String,String)> = std::cell::RefCell::new(("Basketball".into(),"Take a shot.".into())); }
-pub fn set_game(name: &str, hint: &str) {
-    GAME.with_borrow_mut(|g| *g = (name.into(), hint.into()));
+pub const ANIMATION_TIMER: usize = 3;
+#[derive(Default)]
+struct Carousel {
+    current: usize,
+    from: usize,
+    direction: i32,
+    started: Option<Instant>,
+    queued: Option<i32>,
+    scale: f32,
+    base: Option<Surface>,
+    old_card: Option<Surface>,
+    card: Option<Surface>,
+    frame: Option<Surface>,
 }
-fn content(dc: HDC, scale: f32) {
-    let (name, hint) = GAME.with_borrow(Clone::clone);
-    background(dc, (WIDTH * scale) as i32, (HEIGHT * scale) as i32);
-    rounded(
-        dc,
-        rect(scale, 0.0, 0.0, WIDTH, HEIGHT),
-        (20.0 * scale) as i32,
-        BACKGROUND,
-        0x303034,
-    );
+impl Carousel {
+    fn queue(&mut self, direction: i32) -> bool {
+        if self.started.is_some() {
+            self.queued = Some(direction.signum());
+            true
+        } else {
+            false
+        }
+    }
+    fn progress(&self, now: Instant) -> f32 {
+        self.started
+            .map_or(1.0, |t| {
+                now.saturating_duration_since(t).as_secs_f32() / 0.24
+            })
+            .min(1.0)
+    }
+    fn finish(&mut self) -> Option<i32> {
+        self.started = None;
+        self.old_card = None;
+        self.queued.take()
+    }
+    fn invalidate(&mut self) {
+        self.base = None;
+        self.card = None;
+        self.old_card = None;
+        self.frame = None;
+    }
+}
+thread_local! {static CAROUSEL:std::cell::RefCell<Carousel>=std::cell::RefCell::new(Carousel::default());}
+pub fn queue(direction: i32) -> bool {
+    CAROUSEL.with_borrow_mut(|s| s.queue(direction))
+}
+pub fn invalidate() {
+    CAROUSEL.with_borrow_mut(Carousel::invalidate);
+}
+pub fn settle(hwnd: HWND) {
+    CAROUSEL.with_borrow_mut(|s| {
+        s.finish();
+    });
+    // SAFETY: timer and paint target are UI-thread owned.
+    unsafe {
+        let _ = KillTimer(Some(hwnd), ANIMATION_TIMER);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+pub fn set_game(hwnd: HWND, index: usize, direction: i32) {
+    let mut allowed = BOOL(0);
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes a BOOL into this valid local variable.
+    let animate = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut allowed as *mut BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && allowed.as_bool()
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+    };
+    CAROUSEL.with_borrow_mut(|s| {
+        s.from = s.current;
+        s.current = index;
+        s.direction = direction.signum();
+        s.old_card = s.card.take();
+        s.started = animate.then(Instant::now);
+        if !animate {
+            s.finish();
+        }
+    });
+    unsafe {
+        if animate && SetTimer(Some(hwnd), ANIMATION_TIMER, 16, None) == 0 {
+            settle(hwnd);
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+pub fn tick(hwnd: HWND) -> Option<i32> {
+    let next = CAROUSEL.with_borrow_mut(|s| {
+        if s.progress(Instant::now()) >= 1.0 {
+            s.finish()
+        } else {
+            None
+        }
+    });
+    let active = CAROUSEL.with_borrow(|s| s.started.is_some());
+    unsafe {
+        if !active {
+            let _ = KillTimer(Some(hwnd), ANIMATION_TIMER);
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+    next
+}
+fn card(index: usize, scale: f32) -> Result<Surface> {
+    let surface = Surface::new(
+        (208.0 * scale).round() as i32,
+        (66.0 * scale).round() as i32,
+    )?;
+    background(surface.dc, surface.size().0, surface.size().1);
     text(
-        dc,
-        "DeskPlay",
-        rect(scale, 20.0, 18.0, 180.0, 28.0),
-        20.0,
-        scale,
-        0xf4f4f5,
-        false,
-    );
-    text(
-        dc,
-        &name,
-        rect(scale, 70.0, 78.0, 180.0, 28.0),
+        surface.dc,
+        GAME_NAMES[index],
+        rect(scale, 0.0, 5.0, 208.0, 28.0),
         17.0,
         scale,
         0xeeeeef,
         true,
     );
     text(
-        dc,
-        &hint,
-        rect(scale, 70.0, 107.0, 180.0, 20.0),
-        11.0,
+        surface.dc,
+        locale::current().text(GAME_HINTS[index]),
+        rect(scale, 0.0, 35.0, 208.0, 22.0),
+        12.0,
         scale,
         0x939398,
         true,
     );
-    SHORTCUT.with_borrow(|value| {
-        text(
-            dc,
-            value,
-            rect(scale, 161.0, 202.0, 141.0, 20.0),
-            10.0,
-            scale,
-            0x74747c,
-            true,
-        )
+    Ok(surface)
+}
+fn content(dc: HDC, scale: f32) {
+    CAROUSEL.with_borrow_mut(|state| {
+        if state.scale != scale {
+            state.scale = scale;
+            state.invalidate();
+        }
+        if state.base.is_none() {
+            let Ok(base) = Surface::new((WIDTH * scale) as i32, (HEIGHT * scale) as i32) else {
+                return;
+            };
+            background(base.dc, (WIDTH * scale) as i32, (HEIGHT * scale) as i32);
+            rounded(
+                base.dc,
+                rect(scale, 0.0, 0.0, WIDTH, HEIGHT),
+                (20.0 * scale) as i32,
+                BACKGROUND,
+                0x303034,
+            );
+            text(
+                base.dc,
+                "DeskPlay",
+                rect(scale, 20.0, 18.0, 180.0, 28.0),
+                20.0,
+                scale,
+                0xf4f4f5,
+                false,
+            );
+            SHORTCUT.with_borrow(|value| {
+                text(
+                    base.dc,
+                    value,
+                    rect(scale, 20.0, 226.0, 280.0, 20.0),
+                    10.0,
+                    scale,
+                    0x74747c,
+                    true,
+                )
+            });
+            state.base = Some(base);
+        }
+        unsafe {
+            let _ = BitBlt(
+                dc,
+                0,
+                0,
+                (WIDTH * scale) as i32,
+                (HEIGHT * scale) as i32,
+                Some(state.base.as_ref().unwrap().dc),
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+        if state.card.is_none() {
+            state.card = card(state.current, scale).ok();
+        }
+        let t = state.progress(Instant::now());
+        let eased = 1.0 - (1.0 - t).powi(3);
+        if state.started.is_some() && state.old_card.is_none() {
+            state.old_card = card(state.from, scale).ok();
+        }
+        // Native clipping keeps animated content out of the fixed arrow buttons.
+        unsafe {
+            let saved = SaveDC(dc);
+            let clip = rect(scale, 56.0, 67.0, 208.0, 66.0);
+            IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+            for (image, x, zoom, alpha) in [
+                (
+                    state.old_card.as_ref(),
+                    -eased * 208.0 * state.direction as f32,
+                    1.0,
+                    1.0 - eased,
+                ),
+                (
+                    state.card.as_ref(),
+                    (1.0 - eased) * 208.0 * state.direction as f32,
+                    0.96 + 0.04 * eased,
+                    eased,
+                ),
+            ] {
+                if let Some(image) = image {
+                    let (w, h) = image.size();
+                    let dw = (w as f32 * zoom).round() as i32;
+                    let dh = (h as f32 * zoom).round() as i32;
+                    let _ = GdiAlphaBlend(
+                        dc,
+                        ((56.0 + x) * scale) as i32 + (w - dw) / 2,
+                        (67.0 * scale) as i32 + (h - dh) / 2,
+                        dw,
+                        dh,
+                        image.dc,
+                        0,
+                        0,
+                        w,
+                        h,
+                        BLENDFUNCTION {
+                            BlendOp: AC_SRC_OVER as u8,
+                            SourceConstantAlpha: (alpha * 255.0).round() as u8,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            let _ = RestoreDC(dc, saved);
+        }
+        for i in 0..6 {
+            let x = 123.0 + i as f32 * 14.0;
+            let color = if i == state.current {
+                0xe5e5e9
+            } else {
+                0x49494f
+            };
+            rounded(
+                dc,
+                rect(scale, x, 137.0, 5.0, 5.0),
+                (3.0 * scale) as i32,
+                color,
+                color,
+            );
+        }
     });
 }
 thread_local! { static SETTINGS_PAGE: std::cell::Cell<crate::shared::settings::SettingsPage> = const { std::cell::Cell::new(crate::shared::settings::SettingsPage{title:"Settings",options:&[]}) }; }
@@ -161,33 +368,49 @@ pub fn set_settings_page(page: crate::shared::settings::SettingsPage) {
 }
 fn settings_content(dc: HDC, scale: f32) {
     let page = SETTINGS_PAGE.with(|p| p.get());
-    background(dc, (320.0 * scale) as i32, (340.0 * scale) as i32);
+    let language = locale::current();
+    background(
+        dc,
+        (settings_window::WIDTH * scale) as i32,
+        (settings_window::height(page) * scale) as i32,
+    );
     rounded(
         dc,
-        rect(scale, 0.0, 0.0, 320.0, 340.0),
+        rect(
+            scale,
+            0.0,
+            0.0,
+            settings_window::WIDTH,
+            settings_window::height(page),
+        ),
         (20.0 * scale) as i32,
         BACKGROUND,
         0x303034,
     );
     text(
         dc,
-        page.title,
-        rect(scale, 20.0, 18.0, 200.0, 28.0),
-        20.0,
+        &format!("{} · {}", page.title, language.text(Text::Settings)),
+        rect(scale, 20.0, 18.0, 286.0, 28.0),
+        18.0,
         scale,
         0xf4f4f5,
         false,
     );
-    for (label, y) in std::iter::once(("Shortcut", 66.0)).chain(
+    for (label, y) in [
+        (language.text(Text::Shortcut), 64.0),
+        (language.text(Text::Language), 136.0),
+    ]
+    .into_iter()
+    .chain(
         page.options
             .iter()
             .enumerate()
-            .map(|(i, o)| (o.label(), if i == 0 { 136.0 } else { 213.0 })),
+            .map(|(i, o)| (o.label(language), settings_window::option_y(i))),
     ) {
         text(
             dc,
             label,
-            rect(scale, 20.0, y, 200.0, 22.0),
+            rect(scale, 20.0, y, 320.0, 22.0),
             12.0,
             scale,
             0x939398,
@@ -209,23 +432,41 @@ fn paint_with(hwnd: HWND, settings: bool) {
         let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
-        if let Ok(surface) = Surface::new(client.right.max(1), client.bottom.max(1)) {
-            if settings {
+        if settings {
+            if let Ok(surface) = Surface::new(client.right.max(1), client.bottom.max(1)) {
                 settings_content(surface.dc, scale);
-            } else {
-                content(surface.dc, scale);
+                let _ = BitBlt(
+                    dc,
+                    0,
+                    0,
+                    client.right,
+                    client.bottom,
+                    Some(surface.dc),
+                    0,
+                    0,
+                    SRCCOPY,
+                );
             }
-            let _ = BitBlt(
-                dc,
-                0,
-                0,
-                client.right,
-                client.bottom,
-                Some(surface.dc),
-                0,
-                0,
-                SRCCOPY,
-            );
+        } else {
+            let frame = CAROUSEL.with_borrow_mut(|s| s.frame.take());
+            let frame = frame
+                .filter(|f| f.size() == (client.right.max(1), client.bottom.max(1)))
+                .or_else(|| Surface::new(client.right.max(1), client.bottom.max(1)).ok());
+            if let Some(frame) = frame {
+                content(frame.dc, scale);
+                let _ = BitBlt(
+                    dc,
+                    0,
+                    0,
+                    client.right,
+                    client.bottom,
+                    Some(frame.dc),
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+                CAROUSEL.with_borrow_mut(|s| s.frame = Some(frame));
+            }
         }
         let _ = EndPaint(hwnd, &paint);
     }
@@ -352,102 +593,104 @@ pub fn round_size(hwnd: HWND, scale: f32, width: f32, height: f32) -> Result<()>
 #[cfg(test)]
 #[test]
 fn export_panel_preview() {
-    use crate::shared::settings::{SettingOption::*, Settings, SettingsPage};
-    for page in [
-        None,
-        Some(SettingsPage {
-            title: "Basketball",
-            options: &[BasketballObject, BasketballAim],
-        }),
-        Some(SettingsPage {
-            title: "Snooker",
-            options: &[SnookerAim, SnookerPenalty],
-        }),
-        Some(SettingsPage {
-            title: "Curling",
-            options: &[CurlingSensitivity],
-        }),
-    ] {
-        let settings = page.is_some();
-        if let Some(page) = page {
-            set_settings_page(page);
-        }
-        let scale = 2.0;
-        let height = if settings { 340.0 } else { HEIGHT };
-        let mut surface = Surface::new((WIDTH * scale) as i32, (height * scale) as i32).unwrap();
-        if settings {
-            settings_content(surface.dc, scale);
-        } else {
-            content(surface.dc, scale);
-        }
-        let mut buttons = if settings {
-            vec![
-                (11, "Save", 20., 284., 180., 36.),
-                (12, "Defaults", 212., 284., 88., 36.),
-                (13, "Ctrl+Alt+Z", 20., 94., 280., 34.),
-                (14, "Desktop icons", 20., 164., 280., 34.),
-                (15, "On", 230., 210., 70., 32.),
-                (16, "", 274., 20., 26., 26.),
-            ]
-        } else {
-            vec![
-                (1, "Play", 20., 152., 190., 38.),
-                (2, "Hide", 220., 152., 80., 38.),
-                (3, "", 274., 20., 26., 26.),
-                (6, "", 240., 20., 26., 26.),
-                (4, "", 24., 86., 28., 28.),
-                (5, "", 268., 86., 28., 28.),
-            ]
-        };
-        if let Some(page) = page {
-            buttons.retain(|(id, _, _, _, _, _)| *id != 15 || page.options.len() > 1);
-            for (id, label, _, _, _, _) in &mut buttons {
-                if *id == 14 || *id == 15 {
-                    *label = page.options[(*id - 14) as usize].value(Settings::default());
+    use crate::shared::{
+        language::LanguageChoice,
+        settings::{SettingOption::*, Settings, SettingsPage},
+    };
+    for choice in [LanguageChoice::Chinese, LanguageChoice::English] {
+        locale::apply(choice);
+        invalidate();
+        let language = locale::current();
+        for scale in [1.0, 1.5, 2.0] {
+            for page in [
+                None,
+                Some(SettingsPage {
+                    title: "Basketball",
+                    options: &[BasketballObject, BasketballAim],
+                }),
+                Some(SettingsPage {
+                    title: "Stack",
+                    options: &[],
+                }),
+                Some(SettingsPage {
+                    title: "Hotkey",
+                    options: &[HockeyDifficulty],
+                }),
+            ] {
+                let (width, height) = page.map_or((WIDTH, HEIGHT), |p| {
+                    (settings_window::WIDTH, settings_window::height(p))
+                });
+                let mut surface =
+                    Surface::new((width * scale) as i32, (height * scale) as i32).unwrap();
+                let controls = if let Some(page) = page {
+                    set_settings_page(page);
+                    settings_content(surface.dc, scale);
+                    settings_window::controls(page)
+                } else {
+                    content(surface.dc, scale);
+                    vec![
+                        (1, 20.0, 152.0, 140.0, 38.0),
+                        (2, 170.0, 152.0, 130.0, 38.0),
+                        (3, 274.0, 20.0, 26.0, 26.0),
+                        (6, 240.0, 20.0, 26.0, 26.0),
+                        (4, 24.0, 86.0, 28.0, 28.0),
+                        (5, 268.0, 86.0, 28.0, 28.0),
+                    ]
+                };
+                for (id, x, y, w, h) in controls {
+                    let label = match id {
+                        1 => language.text(Text::Play),
+                        2 => language.text(Text::Hide),
+                        11 => language.text(Text::Save),
+                        12 => language.text(Text::Defaults),
+                        13 => "Ctrl+Alt+Z",
+                        17 => choice.label(language),
+                        14 | 15 => page.unwrap().options[(id - 14) as usize]
+                            .value(Settings::default(), language),
+                        _ => "",
+                    };
+                    let r = rect(scale, x, y, w, h);
+                    let layer = Surface::new(r.right - r.left, r.bottom - r.top).unwrap();
+                    button(
+                        layer.dc,
+                        id as u32,
+                        RECT {
+                            left: 0,
+                            top: 0,
+                            right: r.right - r.left,
+                            bottom: r.bottom - r.top,
+                        },
+                        scale,
+                        label,
+                        0,
+                    );
+                    unsafe {
+                        BitBlt(
+                            surface.dc,
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            Some(layer.dc),
+                            0,
+                            0,
+                            SRCCOPY,
+                        )
+                        .unwrap();
+                    }
                 }
+                surface
+                    .save_bmp(&format!(
+                        "target/ui-{}-{}-{}.bmp",
+                        choice.key(),
+                        (scale * 100.0) as u32,
+                        page.map_or("panel", |p| p.title)
+                    ))
+                    .unwrap();
             }
         }
-        for (id, label, x, y, w, h) in buttons {
-            let bounds = rect(scale, x, y, w, h);
-            let layer =
-                Surface::new(bounds.right - bounds.left, bounds.bottom - bounds.top).unwrap();
-            button(
-                layer.dc,
-                id,
-                RECT {
-                    left: 0,
-                    top: 0,
-                    right: bounds.right - bounds.left,
-                    bottom: bounds.bottom - bounds.top,
-                },
-                scale,
-                label,
-                0,
-            );
-            unsafe {
-                BitBlt(
-                    surface.dc,
-                    bounds.left,
-                    bounds.top,
-                    bounds.right - bounds.left,
-                    bounds.bottom - bounds.top,
-                    Some(layer.dc),
-                    0,
-                    0,
-                    SRCCOPY,
-                )
-                .unwrap();
-            }
-        }
-        let path = if let Some(page) = page {
-            format!("target/settings-{}.bmp", page.title.to_lowercase())
-        } else {
-            "target/panel-preview.bmp".into()
-        };
-        surface.save_bmp(&path).unwrap();
     }
 }
-
 // Native buttons keep keyboard navigation and accessibility; only their paint is customized.
 pub unsafe extern "system" fn button_proc(
     hwnd: HWND,
@@ -530,7 +773,7 @@ impl Font {
                 CLIP_DEFAULT_PRECIS,
                 CLEARTYPE_QUALITY,
                 0,
-                w!("Segoe UI"),
+                super::renderer::font_face(),
             )
         };
         if handle.is_invalid() {
@@ -544,5 +787,69 @@ impl Drop for Font {
         unsafe {
             let _ = DeleteObject(self.0.into());
         }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_begin_animation(hwnd: HWND, index: usize, direction: i32) {
+    CAROUSEL.with_borrow_mut(|s| {
+        s.from = s.current;
+        s.current = index;
+        s.direction = direction;
+        s.old_card = s.card.take();
+        s.started = Some(Instant::now());
+        s.queued = None;
+    });
+    unsafe {
+        SetTimer(Some(hwnd), ANIMATION_TIMER, 16, None);
+    }
+}
+#[cfg(test)]
+pub(super) fn test_elapsed(milliseconds: u64) {
+    CAROUSEL.with_borrow_mut(|s| {
+        s.started = Some(Instant::now() - std::time::Duration::from_millis(milliseconds))
+    });
+}
+#[cfg(test)]
+pub(super) fn test_animating() -> bool {
+    CAROUSEL.with_borrow(|s| s.started.is_some())
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+    #[test]
+    fn export_animation_frames() {
+        locale::apply(crate::shared::language::LanguageChoice::Chinese);
+        for elapsed in [0, 60, 120, 240] {
+            CAROUSEL.with_borrow_mut(|s| {
+                s.current = 1;
+                s.from = 0;
+                s.direction = 1;
+                s.invalidate();
+                s.started = Some(Instant::now() - std::time::Duration::from_millis(elapsed));
+            });
+            let mut surface = Surface::new(480, 378).unwrap();
+            content(surface.dc, 1.5);
+            surface
+                .save_bmp(&format!("target/carousel-{elapsed}.bmp"))
+                .unwrap();
+        }
+    }
+    #[test]
+    fn single_pending_direction_and_finish() {
+        let mut s = Carousel {
+            started: Some(Instant::now()),
+            ..Default::default()
+        };
+        assert!(s.queue(1));
+        assert!(s.queue(1));
+        assert!(s.queue(-1));
+        assert_eq!(s.queued, Some(-1));
+        assert_eq!(s.finish(), Some(-1));
+        assert!(!s.queue(1));
+        assert_eq!(s.progress(Instant::now()), 1.0);
+        s.started = Some(Instant::now() - std::time::Duration::from_millis(300));
+        assert_eq!(s.progress(Instant::now()), 1.0);
     }
 }

@@ -1,3 +1,4 @@
+use crate::shared::language::{Language, Text};
 use crate::shared::{GameKey, Icon, Point, Primitive, random::Random};
 use std::sync::Arc;
 const W: usize = 10;
@@ -321,10 +322,10 @@ impl Game {
     pub fn dimensions(&self) -> (f32, f32) {
         (self.width, self.height)
     }
-    pub fn scenery(&self) -> Vec<Primitive> {
+    pub fn scenery(&self, _language: Language) -> Vec<Primitive> {
         vec![]
     }
-    pub fn objects(&self, icons: &[Arc<Icon>]) -> Vec<Primitive> {
+    pub fn objects(&self, icons: &[Arc<Icon>], language: Language) -> Vec<Primitive> {
         let (c, o) = self.layout();
         let mut out = vec![];
         let mut block = |x: f32, y: f32, kind: usize| {
@@ -371,22 +372,22 @@ impl Game {
         }
         out.push(Primitive::Text {
             at: Point::new(o.x, o.y - 30.0),
-            text: format!("Score {}", self.score),
+            text: language.format(Text::Score, &[&self.score]),
             size: 16.0,
         });
         out.push(Primitive::Text {
             at: Point::new(o.x + 11.0 * c, o.y),
-            text: "Next".into(),
+            text: language.text(Text::NextPiece).into(),
             size: 14.0,
         });
         out.push(Primitive::Text {
             at: Point::new(16.0, 16.0),
             text: if self.over {
-                "Game over - R to restart"
+                language.text(Text::StackOver)
             } else if self.paused {
-                "Paused - click a block to resume"
+                language.text(Text::StackPaused)
             } else {
-                "Arrows: move / rotate   Space: drop   Esc: desktop"
+                language.text(Text::StackControls)
             }
             .into(),
             size: 14.0,

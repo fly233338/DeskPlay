@@ -11,6 +11,6 @@ fn main() {
         return;
     }
     if let Err(error) = app::run() {
-        platform::windows::show_error(&format!("DeskPlay could not start: {error}"));
+        platform::windows::show_error(&error.to_string());
     }
 }

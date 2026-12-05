@@ -1,4 +1,4 @@
-# Goal Hockey
+# Hotkey
 
 Paddle-based air hockey rather than isolated penalty shots. The player drags the blue left paddle; the computer controls the red right paddle. The long play area runs horizontally across the desktop. Both defend their own goal and can strike/deflect the puck repeatedly until a goal. There is no separate goalkeeper. Only goals, paddles, puck and score are drawn over the desktop. There is no pitch border, center line or background fill; rebounds use invisible physical boundaries.
 
@@ -11,3 +11,5 @@ Difficulty is persisted as Easy / Normal / Hard, default Normal. It changes comp
 Esc hides and restores the current ball to its serve state, preserving completed goals. R or Ctrl+Alt+R restarts all ten balls. Selecting another game discards the session and work-area dimension changes restart it. The timer runs during a rally, player dragging or a computer serve; waiting for a player serve is idle.
 
 Tests cover swept contact, high-speed paddle/post reflection, computer serve, ten alternating balls and draws, stall recovery, interruption, difficulty timing, reproducible seeded decisions and speed bounds. Offline layout and native presentation are checked; AI balance and real drag responsiveness remain manual acceptance.
+
+Hotkey is the game name in both languages (not the shortcut setting); the internal module remains goal_hockey. Rally status is omitted during play; only scores and ball count remain, with localized serve/result messages.

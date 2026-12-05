@@ -1,12 +1,27 @@
 use super::table_physics::*;
+use crate::shared::language::{Language, Text};
 use crate::shared::{Icon, Point, Primitive};
 use std::sync::Arc;
 const COLORS: [u32; 8] = [
     0xfff4f4f5, 0xffdf424c, 0xffeccb48, 0xff51a876, 0xff966440, 0xff498bda, 0xffe78bba, 0xff17171d,
 ];
-const NAMES: [&str; 8] = [
-    "White", "Red", "Yellow", "Green", "Brown", "Blue", "Pink", "Black",
-];
+#[derive(Clone, Copy, Debug, Default)]
+enum Feedback {
+    #[default]
+    None,
+    Points(i32),
+    Foul(i32),
+}
+impl Feedback {
+    fn text(self, language: Language) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Points(n) => format!("+{n}"),
+            Self::Foul(0) => language.text(Text::Foul).into(),
+            Self::Foul(n) => language.format(Text::FoulPenalty, &[&n]),
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
     Red,
@@ -38,7 +53,7 @@ pub struct Game {
     snapshot: Option<Snapshot>,
     first: Option<u8>,
     potted: Vec<usize>,
-    message: String,
+    message: Feedback,
 }
 impl Game {
     pub fn new(w: f32, h: f32) -> Self {
@@ -88,7 +103,7 @@ impl Game {
             snapshot: None,
             first: None,
             potted: vec![],
-            message: String::new(),
+            message: Feedback::None,
         }
     }
     fn value(index: usize) -> u8 {
@@ -230,7 +245,7 @@ impl Game {
         });
         self.first = None;
         self.potted.clear();
-        self.message.clear();
+        self.message = Feedback::None;
         self.accumulator = 0.0;
         self.balls[0].v = self.velocity();
     }
@@ -340,16 +355,16 @@ impl Game {
         if foul {
             if self.foul_penalty {
                 self.score -= penalty as i32;
-                self.message = format!("Foul  -{penalty}");
+                self.message = Feedback::Foul(penalty.into());
             } else {
-                self.message = "Foul".into();
+                self.message = Feedback::Foul(0);
             }
         } else {
             self.score += points;
             self.message = if points > 0 {
-                format!("+{points}")
+                Feedback::Points(points)
             } else {
-                String::new()
+                Feedback::None
             };
         }
         let potted = self.potted.clone();
@@ -386,7 +401,7 @@ impl Game {
         self.selected = 7;
         self.snapshot = None;
     }
-    pub fn scenery(&self) -> Vec<Primitive> {
+    pub fn scenery(&self, language: Language) -> Vec<Primitive> {
         let mut out = Vec::new();
         for p in self.pockets() {
             out.push(Primitive::Circle {
@@ -397,25 +412,40 @@ impl Game {
             });
         }
         let target = if self.target == Target::Done {
-            "Finished · R to restart".to_string()
+            language.text(Text::SnookerFinished).into()
         } else {
-            format!(
-                "{}{}",
-                NAMES[self.wanted() as usize],
-                if self.target == Target::Color {
-                    " · Click a colour"
-                } else {
-                    ""
-                }
-            )
+            let colors = [
+                Text::Red,
+                Text::Red,
+                Text::Yellow,
+                Text::Green,
+                Text::Brown,
+                Text::Blue,
+                Text::Pink,
+                Text::Black,
+            ];
+            let mut target = language.format(
+                Text::Target,
+                &[&language.text(colors[self.wanted() as usize])],
+            );
+            if self.target == Target::Color {
+                target.push_str(" · ");
+                target.push_str(language.text(Text::PickColour));
+            }
+            target
         };
         out.push(label(
             Point::new(self.area.left + self.radius * 2.5, self.area.top + 12.0),
-            format!("{}    {}    {}", self.score, target, self.message),
+            format!(
+                "{}    {}    {}",
+                self.score,
+                target,
+                self.message.text(language)
+            ),
         ));
         out
     }
-    pub fn objects(&self, icons: &[Arc<Icon>]) -> Vec<Primitive> {
+    pub fn objects(&self, icons: &[Arc<Icon>], _language: Language) -> Vec<Primitive> {
         let mut out = Vec::new();
         for (i, b) in self.balls.iter().enumerate() {
             if b.live {
@@ -590,6 +620,24 @@ fn dashed(out: &mut Vec<Primitive>, from: Point, to: Point) {
 mod tests {
     use super::*;
     #[test]
+    fn existing_feedback_changes_language_without_replaying_shot() {
+        let mut g = Game::new(1280.0, 720.0);
+        g.message = Feedback::Foul(4);
+        g.score = -4;
+        for (language, expected) in [
+            (Language::Chinese, "犯规，扣 4 分"),
+            (Language::English, "Foul −4"),
+        ] {
+            assert!(
+                g.scenery(language)
+                    .iter()
+                    .any(|p| matches!(p,Primitive::Text{text,..} if text.contains(expected)))
+            );
+            assert_eq!(g.score, -4);
+        }
+    }
+
+    #[test]
     fn rack_and_rollback() {
         let mut g = Game::new(1280., 720.);
         assert_eq!(g.balls.len(), 22);
@@ -746,7 +794,7 @@ mod tests {
         g.begin(g.balls[0].p);
         g.aim_line = false;
         assert!(
-            !g.objects(&[])
+            !g.objects(&[], Language::English)
                 .iter()
                 .any(|p| matches!(p, Primitive::Line { .. }))
         );

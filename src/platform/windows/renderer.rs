@@ -4,6 +4,83 @@ use windows::{
     core::Result,
 };
 
+pub fn font_face() -> windows::core::PCWSTR {
+    match super::locale::current() {
+        crate::shared::language::Language::Chinese => windows::core::w!("Microsoft YaHei UI"),
+        crate::shared::language::Language::English => windows::core::w!("Segoe UI"),
+    }
+}
+type TextMeasure = (String, i32, i32, crate::shared::language::Language, Point);
+thread_local! {static TEXT_MEASURES:std::cell::RefCell<std::collections::VecDeque<TextMeasure>>=const {std::cell::RefCell::new(std::collections::VecDeque::new())};}
+pub fn text_extent(text: &str, size: f32, width: f32) -> Point {
+    let height = size.round().max(1.0) as i32;
+    let width = width.floor().max(1.0) as i32;
+    let language = super::locale::current();
+    if let Some(found) = TEXT_MEASURES.with_borrow(|cache| {
+        cache
+            .iter()
+            .find(|(s, h, w, l, _)| s == text && *h == height && *w == width && *l == language)
+            .map(|v| v.4)
+    }) {
+        return found;
+    }
+    let Ok(surface) = Surface::new(1, 1) else {
+        return Point::default();
+    };
+    // SAFETY: the temporary font is restored before deletion, and DrawText only measures.
+    let extent = unsafe {
+        let font = CreateFontW(
+            -height,
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            0,
+            font_face(),
+        );
+        let previous = SelectObject(surface.dc, font.into());
+        let mut bounds = RECT {
+            right: width,
+            ..Default::default()
+        };
+        let mut chars: Vec<_> = text.encode_utf16().collect();
+        DrawTextW(
+            surface.dc,
+            &mut chars,
+            &mut bounds,
+            DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX,
+        );
+        SelectObject(surface.dc, previous);
+        let _ = DeleteObject(font.into());
+        Point::new((bounds.right + 1) as f32, (bounds.bottom + 1) as f32)
+    };
+    TEXT_MEASURES.with_borrow_mut(|cache| {
+        if cache.len() == 64 {
+            cache.pop_front();
+        }
+        cache.push_back((text.into(), height, width, language, extent));
+    });
+    extent
+}
+pub fn primitive_bounds(primitive: &Primitive, available_width: f32, scale: f32) -> (Point, Point) {
+    let x = if let Primitive::Text { at, .. } = primitive {
+        at.x
+    } else {
+        0.0
+    };
+    primitive.bounds(|text, size| {
+        let p = text_extent(text, size * scale, (available_width - x).max(1.0) * scale);
+        Point::new(p.x / scale, p.y / scale)
+    })
+}
+
 pub struct Bitmap {
     pub handle: HBITMAP,
 }
@@ -305,7 +382,7 @@ impl Surface {
                             CLIP_DEFAULT_PRECIS,
                             ANTIALIASED_QUALITY,
                             0,
-                            windows::core::w!("Segoe UI"),
+                            font_face(),
                         );
                         let old = SelectObject(self.dc, font.into());
                         SetBkMode(self.dc, TRANSPARENT);
@@ -317,12 +394,7 @@ impl Surface {
                             bottom: self.height,
                         };
                         let mut chars: Vec<_> = text.encode_utf16().collect();
-                        DrawTextW(
-                            self.dc,
-                            &mut chars,
-                            &mut bounds,
-                            DT_SINGLELINE | DT_NOPREFIX,
-                        );
+                        DrawTextW(self.dc, &mut chars, &mut bounds, DT_WORDBREAK | DT_NOPREFIX);
                         SelectObject(self.dc, old);
                         let _ = DeleteObject(font.into());
                         let _ = GdiFlush();
@@ -426,7 +498,7 @@ impl Surface {
             let _ = GdiFlush();
         }
         let length = (self.width * self.height * 4) as u32;
-        let mut file = std::fs::File::create(path)?;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
         file.write_all(b"BM")?;
         file.write_all(&(54 + length).to_le_bytes())?;
         file.write_all(&[0; 4])?;
@@ -440,7 +512,7 @@ impl Surface {
         for pixel in self.pixels() {
             file.write_all(&pixel.to_le_bytes())?;
         }
-        Ok(())
+        file.flush()
     }
 }
 
@@ -457,6 +529,19 @@ fn blend(destination: &mut u32, color: u32, coverage: f32) {
 mod transformed_sprite_tests {
     use super::*;
     #[test]
+    fn chinese_text_is_measured_and_long_hints_wrap() {
+        super::super::locale::apply(crate::shared::language::LanguageChoice::Chinese);
+        let short = text_extent("准备好了", 14.0, 400.0);
+        assert!(short.x > 20.0 && short.x < "准备好了".len() as f32 * 14.0);
+        let multiline = text_extent(
+            "按住往右滑，松手出发；\n按住前面的小标记来回摩擦，可以加速",
+            14.0,
+            200.0,
+        );
+        assert!(multiline.y > short.y * 1.5);
+        assert!(multiline.x <= 201.0);
+    }
+    #[test]
     fn rotated_bounds_and_premultiplied_fade() {
         let icon = std::sync::Arc::new(Icon {
             width: 2,
@@ -470,7 +555,7 @@ mod transformed_sprite_tests {
             opacity: 0.5,
             image: icon,
         };
-        let (min, max) = primitive.bounds();
+        let (min, max) = primitive.bounds(|_, _| Point::default());
         assert!((min.x - 8.0).abs() < 0.001 && (min.y - 6.0).abs() < 0.001);
         assert!((max.x - 12.0).abs() < 0.001 && (max.y - 14.0).abs() < 0.001);
         let mut surface = Surface::new(20, 20).unwrap();

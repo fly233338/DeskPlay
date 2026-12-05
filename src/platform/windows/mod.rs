@@ -1,3 +1,4 @@
+use crate::shared::language::{Language, Text};
 mod desktop;
 mod desktop_state;
 pub use desktop_state::DesktopVisibility;
@@ -7,6 +8,7 @@ mod instance;
 pub use instance::{Instance, notify_existing};
 mod images;
 mod input;
+mod locale;
 mod panel;
 mod renderer;
 mod settings_window;
@@ -50,6 +52,7 @@ const EXIT_SHORTCUT: Shortcut = Shortcut {
 const EVENTS_READY: u32 = WM_APP + 3;
 
 pub enum Event {
+    LanguageChanged,
     Play,
     Restart,
     Toggle,
@@ -73,6 +76,8 @@ pub enum Event {
     SelectGame(i32),
 }
 enum NativeEvent {
+    PanelTick,
+    LanguageChanged,
     Command(u16),
     Restart,
     Toggle,
@@ -98,6 +103,7 @@ enum NativeEvent {
 }
 
 thread_local! {
+    static STATUS_TEXT:std::cell::Cell<Text>=const {std::cell::Cell::new(Text::Ready)};
     static GAME_KEYS: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     // Callbacks only enqueue data; no application borrow crosses a reentrant Win32 call.
     static EVENTS: RefCell<VecDeque<NativeEvent>> = const { RefCell::new(VecDeque::new()) };
@@ -149,6 +155,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
     }
     match message {
         EVENTS_READY => return LRESULT(0),
+        WM_SHOWWINDOW if is_control && wp.0 == 0 => {
+            panel::settle(hwnd);
+            return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
+        }
+        WM_SIZE if is_control && wp.0 == SIZE_MINIMIZED as usize => {
+            panel::settle(hwnd);
+            return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
+        }
         WM_SHOWWINDOW if is_layer && wp.0 == 0 => {
             queue_layers();
             return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
@@ -274,6 +288,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             }
             enqueue(NativeEvent::StartExpired);
         }
+        WM_TIMER if wp.0 == panel::ANIMATION_TIMER => enqueue(NativeEvent::PanelTick),
         WM_TIMER => enqueue(NativeEvent::Tick),
         FOREGROUND_CHANGED => {
             LAYER_QUEUED.with(|flag| flag.set(false));
@@ -528,6 +543,7 @@ fn make_button(parent: HWND, id: usize, label: PCWSTR, bounds: RECT) -> Result<H
 }
 
 pub fn show_error(message: &str) {
+    let message = locale::current().format(Text::StartupFailed, &[&message]);
     let text: Vec<_> = message.encode_utf16().chain(Some(0)).collect();
     unsafe {
         MessageBoxW(
@@ -549,6 +565,8 @@ impl Platform {
     }
 
     fn create_configured(show_panel: bool, configuration: Settings) -> Result<Self> {
+        locale::apply(configuration.language);
+        panel::invalidate();
         // SAFETY: native state stays on this thread. The worker owns its COM apartment.
         unsafe {
             // No editable text exists in this prototype. Opt this process out of IME loading;
@@ -587,8 +605,8 @@ impl Platform {
             panel::round_window(control.0, s)?;
             panel::set_shortcut(&configuration.shortcut.label());
             for (id, title, bounds) in [
-                (1usize, w!("Play"), panel::rect(s, 20., 152., 190., 38.)),
-                (2, w!("Hide"), panel::rect(s, 220., 152., 80., 38.)),
+                (1usize, w!("Play"), panel::rect(s, 20., 152., 140., 38.)),
+                (2, w!("Hide"), panel::rect(s, 170., 152., 130., 38.)),
                 (3, w!("Close"), panel::rect(s, 274., 20., 26., 26.)),
                 (6, w!("Settings"), panel::rect(s, 240., 20., 26., 26.)),
                 (4, w!("Previous game"), panel::rect(s, 24., 86., 28., 28.)),
@@ -603,7 +621,7 @@ impl Platform {
                 WS_CHILD | WS_VISIBLE,
                 (20.0 * s) as i32,
                 (204.0 * s) as i32,
-                (138.0 * s) as i32,
+                (280.0 * s) as i32,
                 (20.0 * s) as i32,
                 Some(control.0),
                 None,
@@ -659,13 +677,16 @@ impl Platform {
                 None
             };
             if show_panel && hotkey.is_none() {
-                set_text(status, "Shortcut in use");
+                STATUS_TEXT.with(|v| v.set(Text::ShortcutInUse));
+                set_text(status, locale::current().text(Text::ShortcutInUse));
             }
             if show_panel && exit_hotkey.is_none() {
-                set_text(status, "Exit shortcut in use");
+                STATUS_TEXT.with(|v| v.set(Text::ShortcutInUse));
+                set_text(status, locale::current().text(Text::ShortcutInUse));
             }
             if show_panel && restart_hotkey.is_none() {
-                set_text(status, "Restart shortcut in use");
+                STATUS_TEXT.with(|v| v.set(Text::ShortcutInUse));
+                set_text(status, locale::current().text(Text::ShortcutInUse));
             }
             TASKBAR_MESSAGE.with(|slot| slot.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
             let tray = if show_panel {
@@ -725,7 +746,7 @@ impl Platform {
                 }
             });
             let _ = icon_requests.send(());
-            let platform = Self {
+            let mut platform = Self {
                 _hook: hook,
                 _window_hook: window_hook,
                 tray,
@@ -762,6 +783,7 @@ impl Platform {
             if show_panel {
                 let _ = ShowWindow(platform.control.0, SW_SHOW);
             }
+            platform.refresh_language();
             Ok(platform)
         }
     }
@@ -781,8 +803,45 @@ impl Platform {
         self.area_inset = inset;
         self.refresh_geometry()
     }
-    pub fn game_title(&self, name: &str, hint: &str) {
-        panel::set_game(name, hint);
+    pub fn game_title(&self, index: usize, direction: i32) {
+        panel::set_game(self.control.0, index, direction);
+    }
+    pub fn language(&self) -> Language {
+        locale::current()
+    }
+    fn refresh_language(&mut self) {
+        locale::apply(self.configuration.language);
+        panel::invalidate();
+        for (id, key) in [
+            (1, Text::Play),
+            (2, Text::Hide),
+            (3, Text::Close),
+            (4, Text::Previous),
+            (5, Text::NextGame),
+            (6, Text::Settings),
+        ] {
+            if let Ok(child) = unsafe { GetDlgItem(Some(self.control.0), id) } {
+                set_text(child, self.language().text(key));
+            }
+        }
+        self.status(STATUS_TEXT.with(|v| v.get()));
+        if let Ok(font) =
+            panel::Font::status(unsafe { GetDpiForWindow(self.control.0) } as f32 / 96.0)
+        {
+            unsafe {
+                SendMessageW(
+                    self.status,
+                    WM_SETFONT,
+                    Some(WPARAM(font.0.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+            self._status_font = font;
+        }
+        if let Some(form) = &mut self.settings_window {
+            form.update();
+            let _ = form.reflow();
+        }
         unsafe {
             let _ = InvalidateRect(Some(self.control.0), None, false);
         }
@@ -796,7 +855,7 @@ impl Platform {
         let mut min = Point::new(f32::MAX, f32::MAX);
         let mut max = Point::default();
         for p in primitives {
-            let (a, b) = p.bounds();
+            let (a, b) = renderer::primitive_bounds(p, self.dimensions().0, scale);
             min.x = min.x.min(a.x);
             min.y = min.y.min(a.y);
             max.x = max.x.max(b.x);
@@ -854,8 +913,14 @@ impl Platform {
         }
         Ok(())
     }
-    pub fn status(&self, value: &str) {
-        let wide: Vec<_> = value.encode_utf16().chain(Some(0)).collect();
+    pub fn status(&self, value: Text) {
+        STATUS_TEXT.with(|v| v.set(value));
+        let wide: Vec<_> = self
+            .language()
+            .text(value)
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         unsafe {
             let _ = SetWindowTextW(self.status, PCWSTR(wide.as_ptr()));
         }
@@ -884,14 +949,14 @@ impl Platform {
             }
         }
         if failed {
-            self.status("Try Play again");
+            self.status(Text::TryPlay);
         }
     }
 
     /// Refresh geometry without activating an overlay or displacing another application.
     pub fn prepare_game(&mut self) -> Result<bool> {
         if !self.desktop_available() {
-            self.status("Show desktop to play");
+            self.status(Text::ShowDesktop);
             return Ok(false);
         }
         unsafe {
@@ -903,7 +968,7 @@ impl Platform {
             unsafe {
                 let _ = ShowWindow(self.control.0, SW_SHOWNOACTIVATE);
             }
-            self.status("Show desktop to play");
+            self.status(Text::ShowDesktop);
             return Ok(false);
         }
         let monitor = unsafe {
@@ -1169,6 +1234,18 @@ impl Platform {
                 }
                 if (message.hwnd == self.control.0
                     || IsChild(self.control.0, message.hwnd).as_bool())
+                    && message.message == WM_KEYDOWN
+                    && matches!(message.wParam.0, 37 | 39)
+                {
+                    enqueue(NativeEvent::Command(if message.wParam.0 == 37 {
+                        4
+                    } else {
+                        5
+                    }));
+                    continue;
+                }
+                if (message.hwnd == self.control.0
+                    || IsChild(self.control.0, message.hwnd).as_bool())
                     && IsDialogMessageW(self.control.0, &message).as_bool()
                 {
                     continue;
@@ -1203,7 +1280,17 @@ impl Platform {
         }
         while let Some(event) = EVENTS.with_borrow_mut(|q| q.pop_front()) {
             return Some(match event {
-                NativeEvent::Command(1) => Event::Play,
+                NativeEvent::LanguageChanged => Event::LanguageChanged,
+                NativeEvent::PanelTick => {
+                    if let Some(direction) = panel::tick(self.control.0) {
+                        return Some(Event::SelectGame(direction));
+                    }
+                    continue;
+                }
+                NativeEvent::Command(1) => {
+                    panel::settle(self.control.0);
+                    Event::Play
+                }
                 NativeEvent::Command(2) | NativeEvent::Hide => Event::Hide,
                 NativeEvent::Command(104) => Event::Quit,
                 NativeEvent::ClosePanel | NativeEvent::Command(3) => {
@@ -1226,8 +1313,13 @@ impl Platform {
                     self.open_settings();
                     continue;
                 }
-                NativeEvent::Command(4) => Event::SelectGame(-1),
-                NativeEvent::Command(5) => Event::SelectGame(1),
+                NativeEvent::Command(command @ (4 | 5)) => {
+                    let direction = if command == 4 { -1 } else { 1 };
+                    if panel::queue(direction) {
+                        continue;
+                    }
+                    Event::SelectGame(direction)
+                }
                 NativeEvent::CloseSettings | NativeEvent::Command(16) => {
                     self.settings_window = None;
                     continue;
@@ -1248,6 +1340,12 @@ impl Platform {
                 NativeEvent::Command(13) => {
                     if let Some(form) = &self.settings_window {
                         form.capture();
+                    }
+                    continue;
+                }
+                NativeEvent::Command(17) => {
+                    if let Some(form) = &mut self.settings_window {
+                        form.cycle_language();
                     }
                     continue;
                 }
@@ -1280,7 +1378,10 @@ impl Platform {
                     // TrackPopupMenu returns the selection directly; never enqueue a duplicate WM_COMMAND.
                     match command {
                         100 => self.open_panel(),
-                        101 => return Some(Event::Toggle),
+                        101 => {
+                            panel::settle(self.control.0);
+                            return Some(Event::Toggle);
+                        }
                         102 => return Some(Event::Restart),
                         103 => self.open_settings(),
                         _ => {}
@@ -1294,12 +1395,16 @@ impl Platform {
                     return Some(Event::DesktopChanged);
                 }
                 NativeEvent::Command(102) => Event::Restart,
-                NativeEvent::Command(101) => Event::Toggle,
+                NativeEvent::Command(101) => {
+                    panel::settle(self.control.0);
+                    Event::Toggle
+                }
                 NativeEvent::Toggle => {
                     if CAPTURING.with(|flag| flag.get()) {
                         enqueue(NativeEvent::Shortcut(self.configuration.shortcut));
                         continue;
                     }
+                    panel::settle(self.control.0);
                     Event::Toggle
                 }
                 NativeEvent::Command(_) => continue,
@@ -1405,7 +1510,8 @@ impl Platform {
         let mut min = Point::new(f32::MAX, f32::MAX);
         let mut max = Point::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
         for primitive in primitives {
-            let (a, b) = primitive.bounds();
+            let (a, b) =
+                renderer::primitive_bounds(primitive, self.dimensions().0, self.area.scale);
             min.x = min.x.min(a.x);
             min.y = min.y.min(a.y);
             max.x = max.x.max(b.x);
@@ -1454,6 +1560,13 @@ impl Platform {
 }
 
 #[cfg(test)]
+pub fn preview_language(language: Language) {
+    locale::apply(match language {
+        Language::Chinese => crate::shared::language::LanguageChoice::Chinese,
+        Language::English => crate::shared::language::LanguageChoice::English,
+    });
+}
+#[cfg(test)]
 pub fn export_scene_preview(primitives: &[Primitive], dots: &[Dot]) {
     let mut surface = Surface::new(1280, 720).unwrap();
     surface.scene(primitives, 1.0, Point::default());
@@ -1473,6 +1586,12 @@ impl Platform {
         }
     }
     fn open_settings(&mut self) {
+        panel::settle(self.control.0);
+        let previous = self.language();
+        self.refresh_language();
+        if previous != self.language() {
+            enqueue(NativeEvent::LanguageChanged);
+        }
         if let Some(form) = &self.settings_window {
             unsafe {
                 let _ = SetForegroundWindow(form.window.0);
@@ -1481,7 +1600,7 @@ impl Platform {
         }
         match SettingsWindow::new(self.control.0, self.configuration, self.settings_page) {
             Ok(form) => self.settings_window = Some(form),
-            Err(_) => self.status("Settings unavailable"),
+            Err(_) => self.status(Text::SettingsUnavailable),
         }
     }
     pub fn save_settings(
@@ -1490,15 +1609,21 @@ impl Platform {
         persist: impl FnOnce() -> std::io::Result<()>,
     ) -> bool {
         let reserved = if candidate.shortcut == EXIT_SHORTCUT {
-            Some("Ctrl+Alt+Q is reserved for Exit")
+            Some(self.language().format(
+                Text::Reserved,
+                &[&"Ctrl+Alt+Q", &self.language().text(Text::Exit)],
+            ))
         } else if candidate.shortcut == RESTART_SHORTCUT {
-            Some("Ctrl+Alt+R is reserved for Restart")
+            Some(self.language().format(
+                Text::Reserved,
+                &[&"Ctrl+Alt+R", &self.language().text(Text::Restart)],
+            ))
         } else {
             None
         };
         if let Some(message) = reserved {
             if let Some(form) = &self.settings_window {
-                form.error(message);
+                form.error(&message);
             }
             return false;
         }
@@ -1517,7 +1642,7 @@ impl Platform {
                 Ok(key) => replacement = Some(key),
                 Err(_) => {
                     if let Some(form) = &self.settings_window {
-                        form.error("Shortcut in use");
+                        form.error(self.language().text(Text::ShortcutInUse));
                     }
                     return false;
                 }
@@ -1525,7 +1650,7 @@ impl Platform {
         }
         if persist().is_err() {
             if let Some(form) = &self.settings_window {
-                form.error("Could not save settings");
+                form.error(self.language().text(Text::SaveFailed));
             }
             return false; // A temporary hotkey is automatically unregistered; the old one stays live.
         }
@@ -1533,6 +1658,8 @@ impl Platform {
             self._hotkey = replacement;
         }
         self.configuration = candidate;
+        panel::settle(self.control.0);
+        self.refresh_language();
         panel::set_shortcut(&candidate.shortcut.label());
         unsafe {
             let _ = InvalidateRect(Some(self.control.0), None, false);
@@ -1642,8 +1769,8 @@ impl Platform {
             let scale = GetDpiForWindow(self.control.0) as f32 / 96.0;
             panel::round_window(self.control.0, scale)?;
             for (id, x, y, w, h) in [
-                (1, 20., 152., 190., 38.),
-                (2, 220., 152., 80., 38.),
+                (1, 20., 152., 140., 38.),
+                (2, 170., 152., 130., 38.),
                 (3, 274., 20., 26., 26.),
                 (6, 240., 20., 26., 26.),
                 (4, 24., 86., 28., 28.),
@@ -1662,7 +1789,7 @@ impl Platform {
                     )?;
                 }
             }
-            let rect = panel::rect(scale, 20., 204., 138., 20.);
+            let rect = panel::rect(scale, 20., 204., 280., 20.);
             SetWindowPos(
                 self.status,
                 None,

@@ -1,3 +1,4 @@
+pub mod language;
 pub mod placement;
 pub mod random;
 pub mod settings;
@@ -73,7 +74,7 @@ pub enum Primitive {
 }
 
 impl Primitive {
-    pub fn bounds(&self) -> (Point, Point) {
+    pub fn bounds(&self, measure_text: impl Fn(&str, f32) -> Point) -> (Point, Point) {
         match self {
             Self::Circle { center, radius, .. } => (
                 Point::new(center.x - radius, center.y - radius),
@@ -100,10 +101,10 @@ impl Primitive {
                     Point::new(center.x + x, center.y + y),
                 )
             }
-            Self::Text { at, text, size } => (
-                *at,
-                Point::new(at.x + text.len() as f32 * size, at.y + size * 1.5),
-            ),
+            Self::Text { at, text, size } => {
+                let extent = measure_text(text, *size);
+                (*at, Point::new(at.x + extent.x, at.y + extent.y))
+            }
         }
     }
 }

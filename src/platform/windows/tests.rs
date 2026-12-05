@@ -1,4 +1,5 @@
 use super::*;
+use crate::shared::language::Language;
 use std::time::{Duration, Instant};
 use windows::Win32::System::{ProcessStatus::*, Threading::*};
 
@@ -568,9 +569,9 @@ fn new_games_render_and_input_measurements() {
     let mut hockey = goal_hockey::Game::new(w, h);
     for game in 0..3 {
         let scene = match game {
-            0 => blocks.scenery(),
-            1 => bowling.scenery(),
-            _ => hockey.scenery(),
+            0 => blocks.scenery(Language::English),
+            1 => bowling.scenery(Language::English),
+            _ => hockey.scenery(Language::English),
         };
         platform.set_scene(&scene).unwrap();
         let started = Instant::now();
@@ -579,15 +580,15 @@ fn new_games_render_and_input_measurements() {
             let objects = match game {
                 0 => {
                     blocks.update(1.0 / 60.0);
-                    blocks.objects(&icons)
+                    blocks.objects(&icons, Language::English)
                 }
                 1 => {
                     bowling.update(1.0 / 60.0);
-                    bowling.objects(&icons)
+                    bowling.objects(&icons, Language::English)
                 }
                 _ => {
                     hockey.update(1.0 / 60.0);
-                    hockey.objects(&icons)
+                    hockey.objects(&icons, Language::English)
                 }
             };
             platform.draw_objects(&objects).unwrap();
@@ -677,4 +678,120 @@ fn new_games_render_and_input_measurements() {
     let cpu = cpu_seconds();
     std::thread::sleep(Duration::from_secs(2));
     println!("New games hidden 2s CPU: {:.6}s", cpu_seconds() - cpu);
+}
+
+#[test]
+#[ignore = "Offscreen panel animation, language transaction, and native control checks"]
+fn localized_panel_animation_and_settings() {
+    use crate::shared::{
+        language::{LanguageChoice, Text},
+        settings::SettingsPage,
+    };
+    let mut platform = Platform::create(false).unwrap();
+    unsafe {
+        SetWindowPos(
+            platform.control.0,
+            None,
+            -32000,
+            -32000,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+        .unwrap();
+    }
+    let candidate = Settings {
+        language: LanguageChoice::English,
+        shortcut: Shortcut {
+            modifiers: 7,
+            key: 134,
+        },
+        ..platform.configuration
+    };
+    assert!(platform.save_settings(candidate, || Ok(())));
+    platform.settings_page(SettingsPage {
+        title: "Stack",
+        options: &[],
+    });
+    platform.open_settings();
+    let form = platform.settings_window.as_mut().unwrap();
+    form.cycle_language();
+    // Draft language is not applied until a successful save.
+    assert_eq!(platform.language(), Language::English);
+    enqueue(NativeEvent::Command(16));
+    while platform.pending_event().is_some() {}
+    assert!(platform.settings_window.is_none());
+    assert_eq!(platform.configuration.language, LanguageChoice::English);
+    platform.open_settings();
+    let candidate = Settings {
+        language: LanguageChoice::Chinese,
+        ..platform.configuration
+    };
+    assert!(!platform.save_settings(candidate, || Err(std::io::Error::other("test failure"))));
+    assert_eq!(platform.language(), Language::English);
+    assert!(platform.save_settings(candidate, || Ok(())));
+    assert_eq!(platform.language(), Language::Chinese);
+    let mut label = [0u16; 80];
+    let count =
+        unsafe { GetWindowTextW(GetDlgItem(Some(platform.control.0), 1).unwrap(), &mut label) };
+    assert_eq!(
+        String::from_utf16_lossy(&label[..count as usize]),
+        Language::Chinese.text(Text::Play)
+    );
+    platform.game_title(5, -1);
+    assert!(!panel::test_animating()); // Hidden panels settle without a timer.
+    panel::paint(platform.control.0);
+    pump();
+    while platform.pending_event().is_some() {}
+    panel::test_begin_animation(platform.control.0, 1, 1);
+    assert!(panel::test_animating());
+    assert!(!platform.timer);
+    enqueue(NativeEvent::Command(5));
+    assert!(platform.pending_event().is_none());
+    enqueue(NativeEvent::Command(4));
+    assert!(platform.pending_event().is_none());
+    panel::test_elapsed(250);
+    enqueue(NativeEvent::PanelTick);
+    assert!(matches!(
+        platform.pending_event(),
+        Some(Event::SelectGame(-1))
+    ));
+    assert!(!panel::test_animating());
+    panel::test_begin_animation(platform.control.0, 2, 1);
+    enqueue(NativeEvent::Command(5));
+    assert!(platform.pending_event().is_none());
+    enqueue(NativeEvent::Command(1));
+    assert!(matches!(platform.pending_event(), Some(Event::Play)));
+    assert!(!panel::test_animating());
+    panel::test_elapsed(250);
+    assert!(panel::tick(platform.control.0).is_none());
+    let started = Instant::now();
+    let cpu = cpu_seconds();
+    for i in 0..120 {
+        if i % 16 == 0 {
+            panel::test_begin_animation(platform.control.0, (i / 16) % 6, 1);
+        }
+        panel::test_elapsed((i % 16) as u64 * 16);
+        unsafe {
+            let _ = InvalidateRect(Some(platform.control.0), None, false);
+        }
+        panel::paint(platform.control.0);
+    }
+    println!(
+        "120 cached carousel paints: {:.3}ms wall, {:.6}s CPU",
+        started.elapsed().as_secs_f64() * 1000.0,
+        cpu_seconds() - cpu
+    );
+    panel::settle(platform.control.0);
+    pump();
+    while platform.pending_event().is_some() {}
+    let cpu = cpu_seconds();
+    std::thread::sleep(Duration::from_secs(2));
+    println!("Settled panel 2s CPU: {:.6}s", cpu_seconds() - cpu);
+    pump();
+    assert!(!panel::test_animating());
+    assert!(!platform.timer);
+    while let Some(event) = platform.pending_event() {
+        assert!(!matches!(event, Event::SelectGame(_)));
+    }
 }

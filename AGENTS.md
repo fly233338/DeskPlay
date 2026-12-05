@@ -1,6 +1,6 @@
 # Project Overview
 
-**DeskPlay** is a lightweight, open-source collection of desktop toys that turn desktop icons into interactive game objects. Target Windows 10/11 first. Implement **Basketball**, **Snooker**, **Curling**, **Blocks**, **Bowling**, and **Goal Hockey**. Use these plain game names without an `Icon` prefix.
+**DeskPlay** is a lightweight, open-source collection of desktop toys that turn desktop icons into interactive game objects. Target Windows 10/11 first. Implement **Basketball**, **Snooker**, **Curling**, **Stack**, **Bowling**, and **Hotkey**. Use these plain game names without an `Icon` prefix.
 
 ## Workflow
 
@@ -20,7 +20,7 @@
 
 ## Architecture and Implementation
 
-- **Default language**: Use English by default for displayed messages, parameter hints, and other user-facing text.
+- **User-facing language**: Support Simplified Chinese and English throughout the application, following the Windows display language by default (Chinese locales use Simplified Chinese; other locales use English). Keep game names in English. Maintain paired copy in the shared language module, keep Chinese phrasing natural and concise, and leave platform locale detection outside game rules.
 - **Use Rust and native capabilities**: Use Rust and Cargo, with the `windows` crate for Windows native APIs where needed. Prefer native desktop integration, lightweight rendering, and mature components. Select the rendering backend based on implementation needs and measured behavior; do not prescribe a particular backend prematurely. Avoid heavyweight game engines, application frameworks, web runtimes, asynchronous runtimes, and unnecessary dependencies. Implement simple game physics directly when sufficient.
 - **Keep native boundaries safe**: Prefer safe Rust. Confine necessary Windows FFI and `unsafe` operations to narrowly scoped platform code, document their safety assumptions, and manage native resource lifetimes explicitly, preferably through RAII. Keep game rules and simulation independent of Windows APIs.
 - **Respect responsibility boundaries**: Use a single Cargo package with independently organized game modules and shared application infrastructure. Prefer existing modules whose responsibilities fit the new functionality; avoid overlapping responsibilities and scattered functionality.
@@ -52,7 +52,7 @@ src/
 tests/                    # Integration tests, when needed
 ```
 
-The application coordinates the active game and platform services. Keep the host/game interface small; introduce lifecycle, input, update, and rendering operations only as needed. The six games use the existing enum-based host dispatch. The host schedules updates with `needs_tick`; games keep their own rules and timing. Keyboard events are enabled only for Blocks. Extract further common functionality only when games demonstrate actual reuse.
+The application coordinates the active game and platform services. Keep the host/game interface small; introduce lifecycle, input, update, and rendering operations only as needed. The six games use the existing enum-based host dispatch. The host schedules updates with `needs_tick`; games keep their own rules and timing. Keyboard events are enabled only for Stack. Panel game transitions are user-triggered; their short animation timer is independent of game simulation and stops when settled or hidden. Extract further common functionality only when games demonstrate actual reuse.
 
 ## Architecture Evolution
 

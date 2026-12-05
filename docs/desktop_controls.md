@@ -30,7 +30,7 @@ The compact dark settings page follows the selected game. The application suppli
 - Snooker: Aim line On, Foul penalty Off by default.
 - Curling: Sensitivity Low by default, optionally Normal.
 
-Save updates the draft without replacing other games' values. Defaults resets the current game's fields and the shared shortcut only. Selection changes close and discard an open draft. Existing settings.ini keys remain valid; missing new fields take defaults. New saves include all fields. No additional dependency, configuration framework or game-specific hotkey is introduced. Registration/save failure retains the current live configuration.
+Save updates the draft without replacing other games' values. Defaults resets the current game's fields, the shared shortcut, and language back to Follow system. Selection changes close and discard an open draft. Existing settings.ini keys remain valid; missing new fields take defaults. New saves include all fields. No additional dependency, configuration framework or game-specific hotkey is introduced. Registration/save failure retains the current live configuration.
 
 Native keyboard navigation and DPI reflow remain in place. Shortcut capture runs only while its button is listening. Basketball image-source changes during flight wait until the next ball.
 
@@ -153,3 +153,12 @@ Snooker uses a scoped foreground-only Raw Input mouse registration while aiming.
 Core tests cover shared hit testing/grab offsets, placement/rollback in both enabled games, Curling opt-out, illegal Snooker placements and full-power aiming at all four cushions. Native tests cover double-click event delivery, scoped raw-input registration/release, coalesced movement beyond the work-area boundary and preservation of the virtual pointer on mouse-up. Physical double-click/drag and high-rate mouse feel still require interactive acceptance; synthetic input events are not claimed as a physical mouse test.
 
 Validation for this update: 34 ordinary tests, Clippy and the explicit native lifecycle/input suite passed; release build is 508,928 bytes (497 KiB). Native checks retained GDI 44/USER 15 over 100 cycles and measured 0.000 CPU seconds in the hidden two-second sample. Physical pointer feel and absolute-input devices were not manually exercised.
+
+
+## Manual game transitions and languages — 2026-12-05
+
+The current six display names are Basketball, Snooker, Curling, Stack, Bowling and Hotkey. They stay English in either UI language. Previous/next buttons and left/right keys trigger one 240 ms sliding/fading transition, with a subtle 96–100% incoming scale and six position dots. There is no autoplay. Only the latest single pending direction is retained during a transition. Play or Settings settles the current target and discards the pending direction. Hidden/minimized panels stop the animation; the Windows client-area animation preference is respected. The panel timer does not advance game simulation.
+
+Settings remain in a separate native window. Language is shared across the panel, settings, tray and games; Follow system is the default, with explicit 简体中文 and English choices. Windows UI language, not regional formatting or timezone, determines the system choice. Chinese variants resolve to Simplified Chinese; other languages resolve to English. System language is re-evaluated at startup and when opening Settings. Save applies immediately; closing discards the draft, and persistence failures preserve the live language and hotkey. Existing settings files remain valid; the new field is language=system|zh-CN|en.
+
+User-facing copy is in src/shared/language.rs. Game rendering takes a resolved language, while score/foul feedback stays semantic. Native text bounds use font measurement and wrapping, with cached measurements; panel transitions cache their content and output bitmaps. Chinese uses Microsoft YaHei UI and English uses Segoe UI. See interface_validation.md for validation coverage and remaining manual checks.

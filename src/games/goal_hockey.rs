@@ -1,3 +1,4 @@
+use crate::shared::language::{Language, Text};
 use crate::shared::{Icon, Point, Primitive, random::Random, settings::Difficulty};
 use std::sync::Arc;
 const STEP: f32 = 1.0 / 240.0;
@@ -437,7 +438,7 @@ impl Game {
             }
         }
     }
-    pub fn scenery(&self) -> Vec<Primitive> {
+    pub fn scenery(&self, _language: Language) -> Vec<Primitive> {
         let (_, _, t, b) = self.area();
         let (gl, gr) = self.goal();
         let mut out = vec![];
@@ -462,7 +463,7 @@ impl Game {
         self.orient(&mut out);
         out
     }
-    pub fn objects(&self, icons: &[Arc<Icon>]) -> Vec<Primitive> {
+    pub fn objects(&self, icons: &[Arc<Icon>], language: Language) -> Vec<Primitive> {
         let (pr, mr) = self.radii();
         let mut out = vec![];
         for (i, p) in self.paddles.iter().enumerate() {
@@ -495,35 +496,45 @@ impl Game {
         self.orient(&mut out);
         let status = if self.played >= 10 {
             if self.scores[0] > self.scores[1] {
-                "You win - R: restart"
+                language.text(Text::YouWin)
             } else if self.scores[0] < self.scores[1] {
-                "Computer wins - R: restart"
+                language.text(Text::ComputerWins)
             } else {
-                "Draw - R: restart"
+                language.text(Text::Draw)
             }
         } else if !self.live {
             if self.played.is_multiple_of(2) {
-                "Your serve"
+                language.text(Text::YourServe)
             } else {
-                "Computer serve"
+                language.text(Text::ComputerServe)
             }
         } else {
-            "Rally"
+            ""
         };
         out.push(Primitive::Text {
             at: Point::new(18.0, 14.0),
             text: format!(
-                "You {} : {} Computer   Ball {} / 10   {}",
-                self.scores[0],
-                self.scores[1],
-                (self.played + 1).min(10),
-                status
+                "{}  {}{}",
+                language.format(
+                    Text::HockeyScore,
+                    &[&self.scores[0], &self.scores[1], &(self.played + 1).min(10)]
+                ),
+                status,
+                if self.played >= 10 {
+                    format!(" · {}", language.text(Text::PlayAgain))
+                } else {
+                    String::new()
+                }
             ),
             size: 16.0,
         });
         out.push(Primitive::Text {
             at: Point::new(18.0, 40.0),
-            text: "Drag the blue paddle. Strike right, defend left. Esc: desktop".into(),
+            text: format!(
+                "{} · {}",
+                language.text(Text::HockeyControls),
+                language.text(Text::Escape)
+            ),
             size: 14.0,
         });
         out
@@ -571,7 +582,7 @@ mod tests {
         assert!(g.to_screen(g.paddles[0]).x > before.x);
         g.resize(1920.0, 1080.0);
         assert_eq!(g.dimensions(), (1920.0, 1080.0));
-        assert_eq!(g.scenery().len(), 6); // only two goals, no pitch lines
+        assert_eq!(g.scenery(Language::English).len(), 6); // only two goals, no pitch lines
     }
     #[test]
     fn swept_contacts() {

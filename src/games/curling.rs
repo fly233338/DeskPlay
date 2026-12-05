@@ -1,4 +1,5 @@
 use super::table_physics::*;
+use crate::shared::language::{Language, Text};
 use crate::shared::{Icon, Point, Primitive};
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 const FRICTION: f32 = 90.0;
@@ -291,10 +292,10 @@ impl Game {
             }
         }
     }
-    pub fn scenery(&self) -> Vec<Primitive> {
+    pub fn scenery(&self, language: Language) -> Vec<Primitive> {
         let mut out = vec![label(
             Point::new(16.0, 16.0),
-            "Swipe to launch. Hold and rub the cue ahead to speed up.".into(),
+            language.text(Text::CurlingControls).into(),
         )];
         for (scale, color) in [
             (1.0, 0xff668eb7),
@@ -315,11 +316,11 @@ impl Game {
             width: 0.0,
         });
         let text = if self.thrown == 4 && !self.flying {
-            format!("{} points · Ctrl+Alt+R", self.score)
+            language.format(Text::CurlingFinished, &[&self.score])
         } else if self.flying {
-            format!("{} / 4", self.thrown)
+            language.format(Text::CurlingProgress, &[&self.thrown])
         } else {
-            format!("{} / 4", self.thrown + 1)
+            language.format(Text::CurlingProgress, &[&(self.thrown + 1)])
         };
         out.push(label(
             Point::new(
@@ -330,7 +331,7 @@ impl Game {
         ));
         out
     }
-    pub fn objects(&self, icons: &[Arc<Icon>]) -> Vec<Primitive> {
+    pub fn objects(&self, icons: &[Arc<Icon>], _language: Language) -> Vec<Primitive> {
         let mut out = vec![];
         for (i, b) in self.balls.iter().enumerate() {
             if b.live {
@@ -506,7 +507,7 @@ mod tests {
         assert!((low.x - 150.0).abs() < 0.01);
         assert!((normal.x - 250.0).abs() < 0.01);
         assert!(
-            !g.objects(&[])
+            !g.objects(&[], Language::English)
                 .iter()
                 .any(|p| matches!(p, Primitive::Line { .. }))
         );

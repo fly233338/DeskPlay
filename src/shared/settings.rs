@@ -1,3 +1,4 @@
+use super::language::{Language, LanguageChoice, Text};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Difficulty {
     Easy,
@@ -51,6 +52,7 @@ impl Shortcut {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub language: LanguageChoice,
     pub shortcut: Shortcut,
     pub basketball: bool,
     pub trajectory: bool,
@@ -62,6 +64,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: LanguageChoice::System,
             shortcut: Shortcut {
                 modifiers: 3,
                 key: b'Z' as u32,
@@ -78,7 +81,7 @@ impl Default for Settings {
 impl Settings {
     pub fn encode(self) -> String {
         format!(
-            "modifiers={}\nkey={}\nsource={}\ntrajectory={}\nsnooker_trajectory={}\nsnooker_penalty={}\ncurling_low={}\nhockey_difficulty={}\n",
+            "modifiers={}\nkey={}\nsource={}\ntrajectory={}\nsnooker_trajectory={}\nsnooker_penalty={}\ncurling_low={}\nhockey_difficulty={}\nlanguage={}\n",
             self.shortcut.modifiers,
             self.shortcut.key,
             if self.basketball {
@@ -90,7 +93,8 @@ impl Settings {
             self.snooker_trajectory,
             self.snooker_penalty,
             self.curling_low,
-            self.hockey_difficulty.label()
+            self.hockey_difficulty.label(),
+            self.language.key()
         )
     }
     pub fn parse(text: &str) -> Option<Self> {
@@ -98,6 +102,7 @@ impl Settings {
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let (key, field) = line.split_once('=')?;
             match key.trim() {
+                "language" => value.language = LanguageChoice::parse(field.trim())?,
                 "modifiers" => value.shortcut.modifiers = field.trim().parse().ok()?,
                 "key" => value.shortcut.key = field.trim().parse().ok()?,
                 "source" => {
@@ -136,14 +141,14 @@ pub enum SettingOption {
     HockeyDifficulty,
 }
 impl SettingOption {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::BasketballObject => "Object",
-            Self::BasketballAim | Self::SnookerAim => "Aim line",
-            Self::SnookerPenalty => "Foul penalty",
-            Self::CurlingSensitivity => "Sensitivity",
-            Self::HockeyDifficulty => "Difficulty",
-        }
+    pub fn label(self, language: Language) -> &'static str {
+        language.text(match self {
+            Self::BasketballObject => Text::Object,
+            Self::BasketballAim | Self::SnookerAim => Text::Aim,
+            Self::SnookerPenalty => Text::Penalty,
+            Self::CurlingSensitivity => Text::Sensitivity,
+            Self::HockeyDifficulty => Text::Difficulty,
+        })
     }
     fn field(self, settings: &mut Settings) -> Option<&mut bool> {
         Some(match self {
@@ -155,34 +160,38 @@ impl SettingOption {
             Self::HockeyDifficulty => return None,
         })
     }
-    pub fn value(self, mut settings: Settings) -> &'static str {
+    pub fn value(self, mut settings: Settings, language: Language) -> &'static str {
         if let Self::HockeyDifficulty = self {
-            return settings.hockey_difficulty.label();
+            return language.text(match settings.hockey_difficulty {
+                Difficulty::Easy => Text::Easy,
+                Difficulty::Normal => Text::Normal,
+                Difficulty::Hard => Text::Hard,
+            });
         }
         let enabled = *self.field(&mut settings).unwrap();
-        match self {
+        language.text(match self {
             Self::BasketballObject => {
                 if enabled {
-                    "Basketball"
+                    Text::BasketballObject
                 } else {
-                    "Desktop icons"
+                    Text::DesktopIcons
                 }
             }
             Self::CurlingSensitivity => {
                 if enabled {
-                    "Low"
+                    Text::Low
                 } else {
-                    "Normal"
+                    Text::Normal
                 }
             }
             _ => {
                 if enabled {
-                    "On"
+                    Text::On
                 } else {
-                    "Off"
+                    Text::Off
                 }
             }
-        }
+        })
     }
     pub fn toggle(self, settings: &mut Settings) {
         if let Some(value) = self.field(settings) {
@@ -207,6 +216,7 @@ pub struct SettingsPage {
 impl SettingsPage {
     pub fn reset(self, settings: &mut Settings) {
         settings.shortcut = Settings::default().shortcut;
+        settings.language = LanguageChoice::System;
         for option in self.options {
             option.reset(settings);
         }
@@ -248,6 +258,37 @@ mod tests {
         SettingOption::HockeyDifficulty.reset(&mut settings);
         assert_eq!(settings.hockey_difficulty, Difficulty::Normal);
         assert!(Settings::parse("hockey_difficulty=Impossible").is_none());
+    }
+    #[test]
+    fn language_roundtrip_and_old_configuration() {
+        for language in [
+            LanguageChoice::System,
+            LanguageChoice::Chinese,
+            LanguageChoice::English,
+        ] {
+            let value = Settings {
+                language,
+                ..Settings::default()
+            };
+            assert_eq!(Settings::parse(&value.encode()), Some(value));
+        }
+        assert_eq!(
+            Settings::parse("curling_low=false").unwrap().language,
+            LanguageChoice::System
+        );
+        assert!(Settings::parse("language=unknown").is_none());
+        let mut settings = Settings {
+            language: LanguageChoice::Chinese,
+            basketball: true,
+            ..Settings::default()
+        };
+        SettingsPage {
+            title: "Stack",
+            options: &[],
+        }
+        .reset(&mut settings);
+        assert_eq!(settings.language, LanguageChoice::System);
+        assert!(settings.basketball);
     }
     #[test]
     fn existing_values_and_scoped_defaults() {
