@@ -1,0 +1,208 @@
+use super::*;
+use std::time::{Duration, Instant};
+use windows::Win32::System::{ProcessStatus::*, Threading::*};
+
+fn cpu_seconds() -> f64 {
+    unsafe {
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+        .unwrap();
+        let ticks = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        (ticks(kernel) + ticks(user)) as f64 / 10_000_000.0
+    }
+}
+
+fn pump() {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[test]
+#[ignore = "Creates temporary native windows; run explicitly on an unlocked Windows desktop"]
+fn native_lifecycle_and_measurements() {
+    // Tests only our HWNDs, with no injected user input or changes to other applications.
+    let mut platform = Platform::create(false).unwrap();
+    let (width, height) = platform.dimensions();
+    let position = Point::new(width * 0.75, height * 0.7);
+    let dots = [Dot {
+        center: Point::new(position.x - 100.0, position.y - 100.0),
+        radius: 3.0,
+        color: 0xffffffff,
+    }];
+    println!(
+        "Work area: {}x{} pixels; DPI: {}",
+        platform.area.rect.right - platform.area.rect.left,
+        platform.area.rect.bottom - platform.area.rect.top,
+        platform.area.scale * 96.0
+    );
+    // Keep stress-test windows outside the visible desktop; no rapid onscreen flashing.
+    let pixel_width = platform.area.rect.right - platform.area.rect.left;
+    let pixel_height = platform.area.rect.bottom - platform.area.rect.top;
+    platform.area.rect = RECT {
+        left: -32000,
+        top: -32000,
+        right: -32000 + pixel_width,
+        bottom: -32000 + pixel_height,
+    };
+    platform.draw(position, 24.0, &[]).unwrap();
+    unsafe {
+        assert!(IsWindowVisible(platform.actor.0).as_bool());
+        let style = GetWindowLongPtrW(platform.actor.0, GWL_EXSTYLE) as u32;
+        assert_ne!(style & WS_EX_TOOLWINDOW.0, 0);
+        assert_eq!(style & (WS_EX_TOPMOST | WS_EX_APPWINDOW).0, 0);
+        assert_ne!(
+            GetWindowLongPtrW(platform.preview.0, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0,
+            0
+        );
+    }
+    let idle_cpu = cpu_seconds();
+    std::thread::sleep(Duration::from_secs(2));
+    println!(
+        "Static 2s CPU time (includes initial Shell worker): {:.6}s",
+        cpu_seconds() - idle_cpu
+    );
+    assert!(!platform.timer);
+
+    platform.capture();
+    platform.draw(position, 24.0, &dots).unwrap();
+    unsafe {
+        assert_eq!(GetCapture(), platform.actor.0);
+        assert!(IsWindowVisible(platform.preview.0).as_bool());
+    }
+    let began = Instant::now();
+    platform.hide();
+    println!(
+        "Capture + preview hide API path: {:.3}ms",
+        began.elapsed().as_secs_f64() * 1000.0
+    );
+    unsafe {
+        assert!(GetCapture().is_invalid());
+        assert!(!IsWindowVisible(platform.actor.0).as_bool());
+        assert!(!IsWindowVisible(platform.preview.0).as_bool());
+    }
+    assert!(!platform.timer);
+    pump();
+    let mut icons = None;
+    while let Some(event) = platform.pending_event() {
+        if let Event::Icons(value) = event {
+            icons = Some(value);
+        }
+    }
+    platform.draw(position, 24.0, &[]).unwrap();
+    platform.capture();
+    unsafe {
+        ReleaseCapture().unwrap();
+    }
+    assert!(matches!(platform.pending_event(), Some(Event::Cancel)));
+    platform.animate(true).unwrap();
+    unsafe {
+        SendMessageW(
+            platform.actor.0,
+            WM_KEYDOWN,
+            Some(WPARAM(VK_ESCAPE.0 as usize)),
+            None,
+        );
+    }
+    assert!(matches!(platform.pending_event(), Some(Event::Hide)));
+    let began = Instant::now();
+    platform.hide();
+    println!(
+        "Animating hide API path: {:.3}ms",
+        began.elapsed().as_secs_f64() * 1000.0
+    );
+    assert!(!platform.timer);
+    pump();
+    while platform.pending_event().is_some() {}
+
+    unsafe {
+        let gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        let user = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        for _ in 0..100 {
+            platform.draw(position, 24.0, &dots).unwrap();
+            platform.capture();
+            platform.hide();
+            pump();
+            while platform.pending_event().is_some() {}
+        }
+        let final_gdi = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        let final_user = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+        assert!(
+            final_gdi <= gdi,
+            "GDI objects grew from {gdi} to {final_gdi}"
+        );
+        assert!(
+            final_user <= user,
+            "USER objects grew from {user} to {final_user}"
+        );
+        println!(
+            "100 offscreen show/capture/hide cycles: GDI {gdi} -> {final_gdi}, USER {user} -> {final_user}"
+        );
+    }
+    let began = Instant::now();
+    let active_cpu = cpu_seconds();
+    for i in 0..300 {
+        platform
+            .draw(
+                Point::new(position.x - (i % 100) as f32, position.y - (i % 50) as f32),
+                24.0,
+                &[],
+            )
+            .unwrap();
+    }
+    println!(
+        "300 unpaced sprite present calls: {:.3}ms wall, {:.6}s CPU (not FPS)",
+        began.elapsed().as_secs_f64() * 1000.0,
+        cpu_seconds() - active_cpu
+    );
+    platform.hide();
+    pump();
+    let idle_cpu = cpu_seconds();
+    std::thread::sleep(Duration::from_secs(2));
+    println!("Hidden 2s CPU time: {:.6}s", cpu_seconds() - idle_cpu);
+    unsafe {
+        let mut memory = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut memory,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .unwrap();
+        println!(
+            "Native test process working set: {:.2} MiB",
+            memory.WorkingSetSize as f64 / 1048576.0
+        );
+    }
+    while let Some(event) = platform.pending_event() {
+        if let Event::Icons(value) = event {
+            icons = Some(value);
+        }
+    }
+    if let Some(icons) = icons {
+        assert!(icons.len() <= 8);
+        println!("Background Shell sample: {} cached icons", icons.len());
+        platform.set_icon(icons.first());
+        platform.draw(position, 24.0, &[]).unwrap();
+        platform.hide();
+    } else {
+        println!("Shell worker did not finish during the measurement window");
+    }
+    let handles = [platform.control.0, platform.actor.0, platform.preview.0];
+    drop(platform);
+    unsafe {
+        assert!(handles.into_iter().all(|h| !IsWindow(Some(h)).as_bool()));
+    }
+}
