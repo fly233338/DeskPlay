@@ -234,7 +234,6 @@ pub struct Game {
     drag: Option<Point>,
     shots: u8,
     flying: bool,
-    finished: bool,
     time: f32,
     accumulator: f32,
     snapshot: Option<Snapshot>,
@@ -252,7 +251,6 @@ impl Game {
             drag: None,
             shots: 0,
             flying: false,
-            finished: false,
             time: 0.0,
             accumulator: 0.0,
             snapshot: None,
@@ -367,7 +365,6 @@ impl Game {
         self.score = 0;
         self.drag = None;
         self.flying = false;
-        self.finished = false;
         self.snapshot = None;
         self.accumulator = 0.0;
         self.bird();
@@ -403,9 +400,6 @@ impl Game {
         self.flying
     }
     pub fn begin(&mut self, p: Point) -> bool {
-        if self.finished {
-            return false;
-        }
         if self.flying || p.distance(self.anchor) > 24.0 * self.scale() {
             return false;
         }
@@ -525,8 +519,9 @@ impl Game {
             self.flying = false;
             self.snapshot = None;
             self.accumulator = 0.0;
-            self.finished = self.shots >= 3;
-            if !self.finished {
+            if self.shots >= 3 {
+                self.level();
+            } else {
                 self.bird();
             }
         }
@@ -631,11 +626,7 @@ impl Game {
         }
         out.push(Primitive::Text {
             at: Point::new(64.0, 16.0),
-            text: if self.finished {
-                language.text(Text::AngryBirdsLost).into()
-            } else {
-                language.format(Text::AngryBirdsProgress, &[&(3 - self.shots), &self.pigs()])
-            },
+            text: language.format(Text::AngryBirdsProgress, &[&(3 - self.shots), &self.pigs()]),
             size: 16.0,
         });
         out
@@ -645,7 +636,7 @@ impl Game {
 mod tests {
     use super::*;
     #[test]
-    fn buildings_settle_and_three_shots_finish_or_rollback() {
+    fn buildings_settle_and_rounds_restart_or_rollback() {
         for seed in 1..9 {
             let mut g = Game::new(1280.0, 720.0);
             g.rng = Random::new(seed);
@@ -692,8 +683,10 @@ mod tests {
                         .all(|b| b.v == Point::default() && b.spin == 0.0)
                 );
             }
-            assert!(g.finished);
-            assert!(!g.begin(g.anchor));
+            assert_eq!(g.shots, 0);
+            assert!((3..=5).contains(&g.pigs()));
+            assert!(g.begin(g.anchor));
+            g.cancel();
             g.restart();
             assert!(g.begin(g.anchor));
             g.aim(add(g.anchor, Point::new(50.0, 0.0)));
@@ -709,7 +702,7 @@ mod tests {
                 }
             }
             g.update(STEP);
-            assert!(!g.needs_tick() && g.shots == 0 && g.pigs() >= 3 && !g.finished);
+            assert!(!g.needs_tick() && g.shots == 0 && g.pigs() >= 3);
         }
     }
 }

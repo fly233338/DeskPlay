@@ -13,6 +13,7 @@ mod panel;
 mod pause_menu;
 mod renderer;
 mod settings_window;
+mod startup;
 #[cfg(test)]
 mod tests;
 mod tray;
@@ -27,7 +28,9 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            LibraryLoader::GetModuleHandleW, RemoteDesktop::*, Threading::GetCurrentProcessId,
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            RemoteDesktop::*,
+            Threading::GetCurrentProcessId,
         },
         UI::{
             Accessibility::*, Controls::DRAWITEMSTRUCT, HiDpi::*, Input::KeyboardAndMouse::*,
@@ -76,7 +79,7 @@ pub enum Event {
     Foreground,
     Environment,
     DesktopChanged,
-    StartExpired,
+    StartPoll,
     Icons(Vec<Icon>),
     Quit,
     Suspend(bool),
@@ -98,7 +101,7 @@ enum NativeEvent {
     Tick,
     Foreground,
     Environment,
-    StartExpired,
+    StartPoll,
     Icons,
     ClosePanel,
     CloseSettings,
@@ -320,12 +323,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
         }
         WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => enqueue(NativeEvent::Hide),
         WM_KEYDOWN if wp.0 == b'R' as usize => enqueue(NativeEvent::Restart),
-        WM_TIMER if wp.0 == 2 => {
-            unsafe {
-                let _ = KillTimer(Some(hwnd), 2);
-            }
-            enqueue(NativeEvent::StartExpired);
-        }
+        WM_TIMER if wp.0 == 2 => enqueue(NativeEvent::StartPoll),
         WM_TIMER if wp.0 == panel::ANIMATION_TIMER => enqueue(NativeEvent::PanelTick),
         WM_TIMER => enqueue(NativeEvent::Tick),
         FOREGROUND_CHANGED => {
@@ -371,12 +369,29 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
 }
 
 fn is_desktop_window(hwnd: HWND) -> bool {
-    let mut name = [0u16; 128];
-    let len = unsafe { GetClassNameW(hwnd, &mut name) };
-    matches!(
-        String::from_utf16_lossy(&name[..len as usize]).as_str(),
-        "Progman" | "WorkerW"
-    )
+    // A Shell view child can be the foreground HWND. Validate its root and owner,
+    // not just a class name (and never infer desktop focus from visible wallpaper).
+    unsafe {
+        let shell = GetShellWindow();
+        if hwnd.is_invalid() || shell.is_invalid() {
+            return false;
+        }
+        let mut shell_pid = 0;
+        let mut pid = 0;
+        GetWindowThreadProcessId(shell, Some(&mut shell_pid));
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != shell_pid {
+            return false;
+        }
+        let root = GetAncestor(hwnd, GA_ROOT);
+        if root == shell {
+            return true;
+        }
+        let mut name = [0u16; 128];
+        let len = GetClassNameW(root, &mut name).max(0) as usize;
+        String::from_utf16_lossy(&name[..len]) == "WorkerW"
+            && FindWindowExW(Some(root), None, w!("SHELLDLL_DefView"), None).is_ok()
+    }
 }
 fn external_window(hwnd: HWND) -> bool {
     if hwnd.is_invalid() {
@@ -518,9 +533,12 @@ pub struct Platform {
     _hotkey: Option<Hotkey>,
     _exit_hotkey: Option<Hotkey>,
     _restart_hotkey: Option<Hotkey>,
-    icons: mpsc::Receiver<Vec<Icon>>,
+    icons: mpsc::Receiver<(Vec<Icon>, Option<i32>)>,
     icon_requests: mpsc::Sender<()>,
     icon_loading: bool,
+    icon_error: Option<i32>,
+    icon_count: usize,
+    start_timer: bool,
     control: Window,
     actor: Window,
     preview: Window,
@@ -791,11 +809,11 @@ impl Platform {
                     let icons = match desktop::load_icons() {
                         Ok(loaded) => {
                             eprintln!("DeskPlay icons: {}", loaded.summary);
-                            loaded.icons
+                            (loaded.icons, None)
                         }
                         Err(error) => {
-                            eprintln!("DeskPlay Shell: {error}");
-                            Vec::new()
+                            eprintln!("DeskPlay Shell HRESULT: {:?}", error.code());
+                            (Vec::new(), Some(error.code().0))
                         }
                     };
                     if tx.send(icons).is_err() {
@@ -829,6 +847,9 @@ impl Platform {
                 icons: rx,
                 icon_requests,
                 icon_loading: true,
+                icon_error: None,
+                icon_count: 0,
+                start_timer: false,
                 control,
                 actor,
                 preview,
@@ -944,9 +965,6 @@ impl Platform {
         unsafe {
             let _ = InvalidateRect(Some(self.control.0), None, false);
         }
-    }
-    pub fn icons_pending(&self) -> bool {
-        self.icon_loading
     }
     pub fn set_moving_sprites(&mut self, groups: &[Vec<Primitive>]) -> Result<()> {
         self.moving_sprites = None;
@@ -1066,30 +1084,15 @@ impl Platform {
     }
 
     /// Only explicit Play requests may minimize other applications. Shell transitions are
-    /// asynchronous: foreground events complete the start; one timeout prevents a stale request.
+    /// asynchronous: foreground events and a bounded polling timer complete the start.
     pub fn show_desktop(&self) -> Result<()> {
         desktop::show_desktop()?;
         unsafe {
             let _ = ShowWindow(self.control.0, SW_MINIMIZE);
             // The Play click explicitly authorizes focusing the desktop for this session.
             let _ = SetForegroundWindow(GetShellWindow());
-            if SetTimer(Some(self.control.0), 2, 2000, None) == 0 {
-                return Err(windows::core::Error::from_thread());
-            }
         }
         Ok(())
-    }
-
-    pub fn finish_start(&self, failed: bool) {
-        unsafe {
-            let _ = KillTimer(Some(self.control.0), 2);
-            if failed {
-                let _ = ShowWindow(self.control.0, SW_SHOWNOACTIVATE);
-            }
-        }
-        if failed {
-            self.status(Text::TryPlay);
-        }
     }
 
     /// Refresh geometry without activating an overlay or displacing another application.
@@ -1147,15 +1150,7 @@ impl Platform {
     }
 
     pub fn desktop_is_foreground(&self) -> bool {
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            let mut name = [0u16; 128];
-            let len = GetClassNameW(hwnd, &mut name);
-            matches!(
-                String::from_utf16_lossy(&name[..len as usize]).as_str(),
-                "Progman" | "WorkerW"
-            )
-        }
+        is_desktop_window(unsafe { GetForegroundWindow() })
     }
 
     pub fn set_icon(&mut self, icon: Option<&Icon>) {
@@ -1270,7 +1265,7 @@ impl Platform {
             menu.hide();
         }
         self.layer_positions = [None; 3];
-        self.finish_start(false);
+        self.stop_start();
         let _ = self.animate(false);
         self.release_capture();
         unsafe {
@@ -1518,6 +1513,9 @@ impl Platform {
                     if let Some(tray) = &mut self.tray {
                         tray.notify_closed();
                     }
+                    if self.start_timer {
+                        return Some(Event::Hide);
+                    }
                     continue;
                 }
                 NativeEvent::OpenPanel | NativeEvent::Command(100) => {
@@ -1526,6 +1524,9 @@ impl Platform {
                 }
                 NativeEvent::Command(6 | 103) => {
                     self.open_settings();
+                    if self.start_timer {
+                        return Some(Event::Hide);
+                    }
                     continue;
                 }
                 NativeEvent::Command(command @ (4 | 5)) => {
@@ -1642,13 +1643,20 @@ impl Platform {
                 NativeEvent::Tick => Event::Tick,
                 NativeEvent::Foreground => Event::Foreground,
                 NativeEvent::Environment => Event::Environment,
-                NativeEvent::StartExpired => Event::StartExpired,
+                NativeEvent::StartPoll => Event::StartPoll,
                 NativeEvent::Icons => match self.icons.try_recv() {
-                    Ok(icons) => {
+                    Ok((icons, error)) => {
                         self.icon_loading = false;
+                        self.icon_error = error;
+                        self.icon_count = icons.len();
                         Event::Icons(icons)
                     }
-                    Err(_) => continue,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.icon_loading = false;
+                        self.icon_error = Some(E_FAIL.0);
+                        continue;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => continue,
                 },
                 NativeEvent::RawMouse(mut sample, mut cursor) => {
                     EVENTS.with_borrow_mut(|queue| {

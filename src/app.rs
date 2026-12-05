@@ -2,6 +2,7 @@ use crate::shared::language::Text;
 mod basketball_session;
 mod hockey_session;
 mod settings;
+mod startup;
 use crate::{
     games::{angry_birds, basketball, blocks, curling, snooker},
     platform::windows::{DesktopVisibility, Event, Platform},
@@ -13,6 +14,7 @@ use crate::{
 };
 use basketball_session::BasketballSession;
 use hockey_session::HockeySession;
+use startup::{PendingStart, Readiness};
 use std::{sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -286,13 +288,14 @@ struct App {
     selection: Selection,
     game: Game,
     active: bool,
-    starting: bool,
+    pending_start: Option<PendingStart>,
     suspended: bool,
     paused: bool,
     // Dropped before native platform teardown on every exit path.
     desktop: Option<DesktopVisibility>,
     configuration: Settings,
     icons: Vec<Arc<Icon>>,
+    pending_icons: Option<Vec<Arc<Icon>>>,
     scene_dirty: bool,
     placement: Option<Placement>,
 }
@@ -301,7 +304,7 @@ impl App {
         self.selection = self.selection.cycle(direction);
         platform.settings_page(self.selection.settings_page());
         platform.game_title(self.selection.index(), direction);
-        if !self.active && !self.starting {
+        if !self.active && self.pending_start.is_none() {
             platform.status(Text::Ready);
         }
     }
@@ -348,16 +351,196 @@ impl App {
         platform.keyboard_input(self.game.selection().uses_keyboard());
         Ok(())
     }
-    fn start_selected(&mut self, platform: &mut Platform) -> windows::core::Result<()> {
-        self.prepare_selected(platform)?;
-        self.starting = true;
-        platform.refresh_icons();
-        platform.status(Text::Opening);
-        if platform.show_desktop().is_err() {
-            self.starting = false;
-            platform.finish_start(true);
+    fn start_failed(
+        &mut self,
+        platform: &mut Platform,
+        request: PendingStart,
+        stage: &str,
+        reason: Text,
+        error: Option<i32>,
+    ) {
+        platform.startup_diagnostic(stage, request.requested.elapsed(), error, self.icons.len());
+        self.hide(platform);
+        if let Err(restore_error) = DesktopVisibility::recover() {
+            platform.startup_diagnostic(
+                &format!("restore-after-{stage}"),
+                request.requested.elapsed(),
+                Some(restore_error.code().0),
+                self.icons.len(),
+            );
+            platform.show_start_failure(Text::StartRestoreFailed);
+        } else {
+            platform.show_start_failure(reason);
         }
-        Ok(())
+    }
+    fn begin_start(&mut self, platform: &mut Platform, request: PendingStart) {
+        self.pending_start = Some(request);
+        platform.status(Text::Opening);
+        platform.refresh_icons();
+        if let Err(error) = platform.start_polling() {
+            self.start_failed(
+                platform,
+                request,
+                "timer",
+                Text::StartTimerFailed,
+                Some(error.code().0),
+            );
+            return;
+        }
+        if let Err(error) = platform.show_desktop() {
+            self.start_failed(
+                platform,
+                request,
+                "desktop-switch",
+                Text::StartDesktopFailed,
+                Some(error.code().0),
+            );
+            return;
+        }
+        platform.startup_diagnostic(
+            "waiting-for-desktop",
+            request.requested.elapsed(),
+            None,
+            self.icons.len(),
+        );
+    }
+    fn start_selected(&mut self, platform: &mut Platform) {
+        if self.pending_start.is_some() {
+            return;
+        }
+        let request = PendingStart::new(Instant::now(), platform.input_stamp(), false);
+        if let Err(error) = self.prepare_selected(platform) {
+            self.start_failed(
+                platform,
+                request,
+                "geometry",
+                Text::StartGeometryFailed,
+                Some(error.code().0),
+            );
+            return;
+        }
+        self.begin_start(platform, request);
+    }
+    fn resume_selected(&mut self, platform: &mut Platform) {
+        if self.pending_start.is_some() {
+            return;
+        }
+        let request = PendingStart::new(Instant::now(), platform.input_stamp(), true);
+        self.pause(platform, true);
+        self.begin_start(platform, request);
+    }
+    fn queue_icons(&mut self, icons: Vec<Icon>) {
+        // Failed/empty refreshes keep the most recent usable sample.
+        if !icons.is_empty() || (self.icons.is_empty() && self.pending_icons.is_none()) {
+            self.pending_icons = Some(icons.into_iter().map(Arc::new).collect());
+        }
+    }
+    fn apply_pending_icons(&mut self, pointer_captured: bool) -> bool {
+        if pointer_captured
+            || self.placement.is_some()
+            || (self.active && !self.paused && self.game.needs_tick())
+        {
+            return false;
+        }
+        if let Some(icons) = self.pending_icons.take() {
+            self.icons = icons;
+            self.invalidate();
+            true
+        } else {
+            false
+        }
+    }
+    fn poll_start(&mut self, platform: &mut Platform, external: bool) -> bool {
+        let Some(request) = self.pending_start else {
+            return false;
+        };
+        let now = Instant::now();
+        let interrupted = platform.start_cancel_pressed()
+            || (external
+                && platform.external_foreground()
+                && platform.input_stamp() != request.input_stamp);
+        match request.readiness(now, platform.desktop_is_foreground(), interrupted) {
+            Readiness::Wait => return false,
+            Readiness::Cancel => {
+                self.start_failed(platform, request, "cancelled", Text::StartCancelled, None);
+                return false;
+            }
+            Readiness::Timeout => {
+                self.start_failed(
+                    platform,
+                    request,
+                    "desktop-timeout",
+                    Text::StartDesktopTimeout,
+                    None,
+                );
+                return false;
+            }
+            Readiness::Ready => {}
+        }
+        let mut stage = "geometry";
+        let mut reason = Text::StartGeometryFailed;
+        let entered = (|| -> windows::core::Result<bool> {
+            if !platform.prepare_game()? {
+                return Ok(false);
+            }
+            stage = "desktop-protection";
+            reason = Text::StartProtectionFailed;
+            if self.desktop.is_none() {
+                self.desktop = Some(DesktopVisibility::acquire()?);
+            }
+            let (w, h) = platform.dimensions();
+            if !request.resume || self.game.dimensions() != (w, h) {
+                self.game.resize(w, h);
+            }
+            self.apply_pending_icons(false);
+            self.active = true;
+            self.suspended = false;
+            self.paused = false;
+            platform.running_game(Some(self.game.selection().index()));
+            self.invalidate();
+            stage = "first-frame";
+            reason = Text::StartRenderFailed;
+            self.render(platform)?;
+            platform.pause_ui(true, false)?;
+            platform.restore_layers()?;
+            platform.sync_layers();
+            platform.controls_enabled(true);
+            platform.animate(self.game.needs_tick())?;
+            if self.game.selection().uses_keyboard() && platform.desktop_is_foreground() {
+                platform.focus_game();
+            }
+            Ok(true)
+        })();
+        match entered {
+            Ok(true) => {
+                self.pending_start = None;
+                platform.stop_start();
+                platform.status(Text::Playing);
+                platform.startup_diagnostic(
+                    "started",
+                    request.requested.elapsed(),
+                    None,
+                    self.icons.len(),
+                );
+                true
+            }
+            Ok(false) => {
+                if request.readiness(now, false, false) == Readiness::Timeout {
+                    self.start_failed(
+                        platform,
+                        request,
+                        "desktop-timeout",
+                        Text::StartDesktopTimeout,
+                        None,
+                    );
+                }
+                false
+            }
+            Err(error) => {
+                self.start_failed(platform, request, stage, reason, Some(error.code().0));
+                false
+            }
+        }
     }
 
     fn cancel_placement(&mut self) -> bool {
@@ -375,7 +558,7 @@ impl App {
     }
     fn hide(&mut self, platform: &mut Platform) {
         self.cancel_placement();
-        self.starting = false;
+        self.pending_start = None;
         self.active = false;
         self.paused = false;
         platform.running_game(None);
@@ -427,21 +610,31 @@ pub fn run() -> windows::core::Result<()> {
     let Some(_instance) = crate::platform::windows::Instance::acquire()? else {
         return Ok(());
     };
-    DesktopVisibility::recover()?;
+    let recovery_error = DesktopVisibility::recover().err();
     let configuration = settings::load();
     let mut platform = Platform::new(configuration)?;
     platform.settings_page(Selection::Basketball.settings_page());
+    if let Some(error) = recovery_error {
+        platform.startup_diagnostic(
+            "desktop-recovery",
+            std::time::Duration::ZERO,
+            Some(error.code().0),
+            0,
+        );
+        platform.status(Text::StartProtectionFailed);
+    }
     let (w, h) = platform.dimensions();
     let mut app = App {
         selection: Selection::Basketball,
         game: Game::new(Selection::Basketball, w, h),
         active: false,
-        starting: false,
+        pending_start: None,
         suspended: false,
         paused: false,
         desktop: None,
         configuration,
         icons: vec![],
+        pending_icons: None,
         scene_dirty: true,
         placement: None,
     };
@@ -478,49 +671,51 @@ pub fn run() -> windows::core::Result<()> {
             Event::SelectGame(direction) => {
                 app.browse(&mut platform, direction);
             }
-            Event::Play | Event::Toggle if !app.active && !app.starting => {
-                app.start_selected(&mut platform)?;
+            Event::Play | Event::Toggle if !app.active && app.pending_start.is_none() => {
+                app.start_selected(&mut platform);
             }
+            Event::Play | Event::Toggle if app.pending_start.is_some() => {}
             Event::Play if app.active => {
                 if app.selection == app.game.selection() {
-                    app.pause(&mut platform, false);
-                    platform.show_desktop()?;
-                    platform.finish_start(false);
-                    restack = true;
-                    redraw = true;
+                    app.resume_selected(&mut platform);
                 } else {
-                    app.start_selected(&mut platform)?;
+                    app.start_selected(&mut platform);
                 }
             }
-            Event::PauseToggle if app.active && !app.suspended => {
-                app.pause(&mut platform, !app.paused);
+            Event::PauseToggle if app.active && !app.suspended && app.pending_start.is_none() => {
+                if app.paused {
+                    app.resume_selected(&mut platform);
+                } else {
+                    app.pause(&mut platform, true);
+                }
                 redraw = true;
                 restack = true;
             }
-            Event::Resume if app.active && !app.suspended => {
-                app.pause(&mut platform, false);
+            Event::Resume if app.active && !app.suspended && app.pending_start.is_none() => {
+                app.resume_selected(&mut platform);
                 redraw = true;
                 restack = true;
             }
-            Event::GameSettings if app.active && !app.suspended => {
+            Event::GameSettings if app.active && !app.suspended && app.pending_start.is_none() => {
                 app.pause(&mut platform, true);
                 platform.game_settings(app.game.selection().settings_page());
                 redraw = true;
                 restack = true;
             }
             Event::Hide | Event::Toggle => {
+                if let Some(request) = app.pending_start {
+                    platform.startup_diagnostic(
+                        "cancelled",
+                        request.requested.elapsed(),
+                        None,
+                        app.icons.len(),
+                    );
+                }
                 app.hide(&mut platform);
                 platform.status(Text::Hidden);
             }
-            Event::StartExpired if app.starting => {
-                app.starting = false;
-                platform.finish_start(true);
-            }
-            Event::Icons(icons) => {
-                app.icons = icons.into_iter().map(Arc::new).collect();
-                app.invalidate();
-                redraw = true;
-            }
+            Event::StartPoll => {}
+            Event::Icons(icons) => app.queue_icons(icons),
             Event::Key(key, down)
                 if app.active && !app.suspended && !app.paused && platform.input_foreground() =>
             {
@@ -544,29 +739,36 @@ pub fn run() -> windows::core::Result<()> {
                 restack = true;
             }
             Event::Suspend(suspended) => {
+                if let Some(request) = app.pending_start {
+                    platform.startup_diagnostic(
+                        "session-suspended",
+                        request.requested.elapsed(),
+                        None,
+                        app.icons.len(),
+                    );
+                }
                 app.suspended = suspended;
-                app.starting = false;
+                app.pending_start = None;
+                platform.stop_start();
                 if suspended {
                     app.cancel_placement();
                     app.game.hide();
                     platform.hide();
                     app.desktop = None;
                 } else if app.active {
-                    platform.refresh_geometry()?;
-                    let (w, h) = platform.dimensions();
-                    app.game.resize(w, h);
-                    if let Ok(guard) = DesktopVisibility::acquire() {
-                        app.desktop = Some(guard);
-                    } else {
-                        app.active = false;
-                        platform.status(Text::DesktopUnavailable);
-                    }
-                    app.invalidate();
-                    redraw = true;
-                    restack = true;
+                    app.resume_selected(&mut platform);
                 }
             }
+
             Event::DesktopChanged => {
+                if let Some(request) = app.pending_start {
+                    platform.startup_diagnostic(
+                        "explorer-changed",
+                        request.requested.elapsed(),
+                        None,
+                        app.icons.len(),
+                    );
+                }
                 app.hide(&mut platform);
                 app.invalidate();
                 platform.status(Text::Ready);
@@ -575,7 +777,19 @@ pub fn run() -> windows::core::Result<()> {
                 app.cancel_placement();
                 app.game.cancel();
                 platform.release_capture();
-                platform.refresh_geometry()?;
+                if let Err(error) = platform.refresh_geometry() {
+                    let request = app
+                        .pending_start
+                        .unwrap_or_else(|| PendingStart::new(Instant::now(), 0, false));
+                    app.start_failed(
+                        &mut platform,
+                        request,
+                        "geometry",
+                        Text::StartGeometryFailed,
+                        Some(error.code().0),
+                    );
+                    continue;
+                }
                 let (w, h) = platform.dimensions();
                 if app.game.dimensions() != (w, h) {
                     platform.release_capture();
@@ -595,6 +809,15 @@ pub fn run() -> windows::core::Result<()> {
                 }
             }
             Event::Restart => {
+                if let Some(request) = app.pending_start {
+                    app.start_failed(
+                        &mut platform,
+                        request,
+                        "cancelled-for-restart",
+                        Text::StartCancelled,
+                        None,
+                    );
+                }
                 app.cancel_placement();
                 app.game.configure(app.configuration);
                 app.game.restart();
@@ -665,31 +888,13 @@ pub fn run() -> windows::core::Result<()> {
             }
             _ => {}
         }
-        if app.starting && !platform.icons_pending() && platform.desktop_is_foreground() {
-            app.starting = false;
-            platform.finish_start(false);
-            if platform.prepare_game()? {
-                match DesktopVisibility::acquire() {
-                    Ok(guard) => {
-                        app.desktop = Some(guard);
-                        let (w, h) = platform.dimensions();
-                        app.game.resize(w, h);
-                        app.active = true;
-                        app.suspended = false;
-                        app.paused = false;
-                        platform.running_game(Some(app.game.selection().index()));
-                        app.invalidate();
-                        platform.status(Text::Playing);
-                        redraw = true;
-                        restack = true;
-                    }
-                    Err(_) => {
-                        platform.finish_start(true);
-                        platform.status(Text::DesktopUnavailable);
-                    }
-                }
-            }
+        if app.poll_start(&mut platform, external) {
+            last_tick = Instant::now();
+            ticking = app.game.needs_tick();
+            redraw = false;
+            restack = false;
         }
+        redraw |= app.apply_pending_icons(platform.game_pointer_captured());
         let enabled = app.active && !app.suspended && !app.paused;
         platform.controls_enabled(enabled);
         let snooker =
@@ -704,23 +909,40 @@ pub fn run() -> windows::core::Result<()> {
         if next_tick && !ticking {
             last_tick = Instant::now();
         }
-        platform.animate(next_tick)?;
-        ticking = next_tick;
-        platform.pause_ui(app.active && !app.suspended, app.paused)?;
-        if app.active && !app.suspended {
-            if redraw {
-                app.render(&mut platform)?;
-            }
-            if restack {
-                platform.restore_layers()?;
-                platform.sync_layers();
-                if app.game.selection().uses_keyboard()
-                    && !app.paused
-                    && platform.desktop_is_foreground()
-                {
-                    platform.focus_game();
+        let presentation = (|| -> windows::core::Result<()> {
+            platform.animate(next_tick)?;
+            platform.pause_ui(app.active && !app.suspended, app.paused)?;
+            if app.active && !app.suspended {
+                if redraw {
+                    app.render(&mut platform)?;
+                }
+                if restack {
+                    platform.restore_layers()?;
+                    platform.sync_layers();
+                    if app.game.selection().uses_keyboard()
+                        && !app.paused
+                        && platform.desktop_is_foreground()
+                    {
+                        platform.focus_game();
+                    }
                 }
             }
+            Ok(())
+        })();
+        if let Err(error) = presentation {
+            let request = app
+                .pending_start
+                .unwrap_or_else(|| PendingStart::new(Instant::now(), 0, false));
+            app.start_failed(
+                &mut platform,
+                request,
+                "presentation",
+                Text::StartRenderFailed,
+                Some(error.code().0),
+            );
+            ticking = false;
+        } else {
+            ticking = next_tick;
         }
     }
     app.hide(&mut platform);
@@ -737,12 +959,13 @@ mod tests {
             selection: Selection::Snooker,
             game: Game::new(Selection::Snooker, 1280.0, 720.0),
             active: true,
-            starting: false,
+            pending_start: None,
             suspended: false,
             paused: false,
             desktop: None,
             configuration: Settings::default(),
             icons: vec![],
+            pending_icons: None,
             scene_dirty: true,
             placement: None,
         };
@@ -777,6 +1000,125 @@ mod tests {
         }
         app.prepare_selected(&mut platform).unwrap();
         assert!(app.game.selection() == Selection::Blocks && !app.active && !app.paused);
+        for stage in [
+            "desktop-switch",
+            "geometry",
+            "desktop-protection",
+            "first-frame",
+        ] {
+            let request = PendingStart::new(Instant::now(), platform.input_stamp(), false);
+            app.pending_start = Some(request);
+            platform.start_polling().unwrap();
+            app.start_selected(&mut platform); // Duplicate requests preserve the original deadline.
+            assert_eq!(app.pending_start.unwrap().requested, request.requested);
+            app.active = true;
+            platform.capture();
+            platform.animate(true).unwrap();
+            app.start_failed(
+                &mut platform,
+                request,
+                stage,
+                Text::StartRenderFailed,
+                Some(0x80004005u32 as i32),
+            );
+            assert!(
+                !app.active && !app.paused && app.pending_start.is_none() && app.desktop.is_none()
+            );
+            assert!(!platform.start_timer_running() && !platform.game_pointer_captured());
+            platform.start_polling().unwrap(); // A subsequent request can arm a fresh timer.
+            app.hide(&mut platform);
+            assert!(!platform.start_timer_running());
+        }
+    }
+    #[test]
+    #[ignore = "Briefly switches to the real desktop, renders a fallback frame and restores icons"]
+    fn native_start_without_icons_and_first_frame_rollback() {
+        let mut platform = Platform::create(false).unwrap();
+        let (w, h) = platform.dimensions();
+        let mut app = App {
+            selection: Selection::Basketball,
+            game: Game::new(Selection::Basketball, w, h),
+            active: false,
+            pending_start: None,
+            suspended: false,
+            paused: false,
+            desktop: None,
+            configuration: Settings::default(),
+            icons: vec![],
+            pending_icons: None,
+            scene_dirty: true,
+            placement: None,
+        };
+        app.start_selected(&mut platform);
+        // Deliberately do not deliver Icons or foreground events. The readiness poll
+        // alone must enter, using fallback graphics while the worker is outstanding.
+        // An old external-focus latch plus later mouse motion must not cancel a
+        // desktop transition which has already completed.
+        if let Some(request) = &mut app.pending_start {
+            request.input_stamp = platform.input_stamp().wrapping_sub(1);
+        }
+        for _ in 0..55 {
+            if app.poll_start(&mut platform, true) || app.pending_start.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let entered = app.active;
+        assert!(app.icons.is_empty());
+        if entered {
+            let request = PendingStart::new(Instant::now(), platform.input_stamp(), false);
+            app.start_failed(
+                &mut platform,
+                request,
+                "injected-after-first-frame",
+                Text::StartRenderFailed,
+                Some(0x80004005u32 as i32),
+            );
+            assert!(!app.active && app.desktop.is_none() && !platform.start_timer_running());
+            DesktopVisibility::recover().unwrap();
+        }
+        app.hide(&mut platform);
+        assert!(
+            entered,
+            "See target/startup-diagnostics-test.txt for startup failure stage"
+        );
+    }
+    #[test]
+    fn late_icons_wait_for_idle_and_failed_refresh_keeps_cache() {
+        let mut app = App {
+            selection: Selection::Basketball,
+            game: Game::new(Selection::Basketball, 1280.0, 720.0),
+            active: true,
+            pending_start: None,
+            suspended: false,
+            paused: false,
+            desktop: None,
+            configuration: Settings::default(),
+            icons: vec![],
+            pending_icons: None,
+            scene_dirty: false,
+            placement: None,
+        };
+        let icon = || Icon {
+            width: 1,
+            height: 1,
+            pixels: vec![0xffffffff],
+        };
+        app.queue_icons(vec![icon()]);
+        assert!(!app.apply_pending_icons(true));
+        if let Game::Basketball(g) = &mut app.game {
+            g.game.phase = basketball::Phase::Flying;
+        }
+        assert!(!app.apply_pending_icons(false));
+        assert!(app.icons.is_empty());
+        if let Game::Basketball(g) = &mut app.game {
+            g.game.reset();
+        }
+        assert!(app.apply_pending_icons(false));
+        let cached = app.icons[0].clone();
+        app.queue_icons(vec![]);
+        assert!(!app.apply_pending_icons(false));
+        assert!(Arc::ptr_eq(&cached, &app.icons[0]));
     }
     #[test]
     fn switching_and_interrupted_shot() {

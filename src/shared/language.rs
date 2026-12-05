@@ -95,8 +95,14 @@ pub enum Text {
     Playing,
     Hidden,
     ShowDesktop,
-    DesktopUnavailable,
-    TryPlay,
+    StartDesktopFailed,
+    StartDesktopTimeout,
+    StartGeometryFailed,
+    StartProtectionFailed,
+    StartRestoreFailed,
+    StartRenderFailed,
+    StartCancelled,
+    StartTimerFailed,
     MouseUnavailable,
     SettingsUnavailable,
     SaveFailed,
@@ -116,7 +122,6 @@ pub enum Text {
     StackPaused,
     StackOver,
     AngryBirdsProgress,
-    AngryBirdsLost,
     CurlingProgress,
     CurlingFinished,
     HockeyScore,
@@ -160,8 +165,8 @@ impl Language {
                 "Left/Right move, Up rotates, Down soft-drops, and Space hard-drops. Complete rows to clear them; reaching the top ends the game. The next piece appears on the right.",
             ),
             Text::AngryBirdsHelp => (
-                "左侧图标是鸟，带绿色小标记的是猪，其余图标组成建筑。把鸟向后拉，松手发射，虚线提示抛物线。每关 3 次，撞击猪或让建筑倒塌砸中猪，每次发射后固定 3 秒换下一只鸟，并停止剩余物体的运动。清空全部猪立即自动进入下一关，建筑、位置和图标重新随机。三次用完未过关时按 R 重开。暂停会暂停计时。",
-                "The left icon is the bird; green markers identify pigs, and the other icons form buildings. Pull the bird backward and release; dots preview its arc. Each level has three birds. Hit pigs directly or topple buildings onto them. A new bird is ready three seconds after launch, and remaining motion stops. Clearing all pigs immediately generates the next level with new buildings, positions and icons. After three unsuccessful birds, press R to restart. Pause freezes the countdown.",
+                "左侧图标是鸟，带绿色小标记的是猪，其余图标组成建筑。把鸟向后拉，松手发射，虚线提示抛物线。每关 3 次，撞击猪或让建筑倒塌砸中猪，每次发射后固定 3 秒换下一只鸟，并停止剩余物体的运动。清空全部猪立即自动进入下一关，建筑、位置和图标重新随机。三次用完仍未过关时自动刷新建筑和图标，开始新一局。R 可随时主动重开。暂停会暂停计时。",
+                "The left icon is the bird; green markers identify pigs, and the other icons form buildings. Pull the bird backward and release; dots preview its arc. Each level has three birds. Hit pigs directly or topple buildings onto them. A new bird is ready three seconds after launch, and remaining motion stops. Clearing all pigs immediately generates the next level with new buildings, positions and icons. After three unsuccessful birds, a new level starts automatically with fresh buildings and icons. R can restart at any time. Pause freezes the countdown.",
             ),
             Text::HockeyHelp => (
                 "拖动左侧球拍，守住左侧球门，把冰球打进右侧球门。双方交替发球，共 10 球，进球多者获胜。球门两根图标门柱之间是有效开口，球必须完整越过门线。冰球会持续减速，击打可重新加速。难度控制电脑反应、速度和误差。",
@@ -202,8 +207,35 @@ impl Language {
             Text::Playing => ("游戏中", "Playing"),
             Text::Hidden => ("已返回桌面", "Back on desktop"),
             Text::ShowDesktop => ("先回到桌面，再开始游戏", "Show the desktop to play"),
-            Text::DesktopUnavailable => ("暂时无法打开桌面", "Desktop unavailable"),
-            Text::TryPlay => ("再点一次“开始游戏”试试", "Try Play again"),
+            Text::StartDesktopFailed => (
+                "无法切换到桌面，已记录诊断",
+                "Desktop switch failed; diagnostics saved",
+            ),
+            Text::StartDesktopTimeout => (
+                "桌面未获得焦点，请先返回桌面",
+                "Desktop did not gain focus; show the desktop first",
+            ),
+            Text::StartGeometryFailed => (
+                "无法准备游戏窗口，已记录诊断",
+                "Game window setup failed; diagnostics saved",
+            ),
+            Text::StartRestoreFailed => (
+                "桌面恢复失败，已保留恢复记录",
+                "Desktop restore failed; recovery record retained",
+            ),
+            Text::StartProtectionFailed => (
+                "无法保护桌面图标，已取消启动",
+                "Desktop protection failed; start cancelled",
+            ),
+            Text::StartRenderFailed => (
+                "游戏显示失败，已恢复桌面",
+                "Game display failed; desktop restored",
+            ),
+            Text::StartCancelled => ("启动已取消", "Start cancelled"),
+            Text::StartTimerFailed => (
+                "无法等待桌面就绪，已记录诊断",
+                "Desktop readiness timer failed; diagnostics saved",
+            ),
             Text::MouseUnavailable => ("暂时无法读取鼠标输入", "Mouse input unavailable"),
             Text::SettingsUnavailable => {
                 ("设置没能打开，请重试", "Could not open settings. Try again")
@@ -231,7 +263,6 @@ impl Language {
             Text::StackPaused => ("暂停了", "Paused"),
             Text::StackOver => ("堆满了", "Game over"),
             Text::AngryBirdsProgress => ("剩余 {0} 次 · 目标 {1}", "Birds {0} · Pigs {1}"),
-            Text::AngryBirdsLost => ("未过关 · R 重开", "Out of birds · R to restart"),
             Text::CurlingProgress => ("第 {0}/4 次", "Throw {0}/4"),
             Text::CurlingFinished => ("{0} 分", "{0} points"),
             Text::HockeyScore => (

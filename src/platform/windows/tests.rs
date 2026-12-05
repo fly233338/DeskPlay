@@ -1058,3 +1058,41 @@ fn foreground_input_isolation_and_pause_latch() {
     assert!(platform.pending_event().is_none());
     platform.hide();
 }
+
+#[test]
+#[ignore = "Startup-only timer, Shell identity and bounded diagnostic checks"]
+fn startup_polling_stops_and_diagnostics_are_actionable() {
+    let mut platform = Platform::create(false).unwrap();
+    assert!(!is_desktop_window(platform.control.0));
+    assert!(!is_desktop_window(platform.actor.0));
+    let shell = unsafe { GetShellWindow() };
+    if !shell.is_invalid() {
+        assert!(is_desktop_window(shell));
+    }
+    platform.start_polling().unwrap();
+    std::thread::sleep(Duration::from_millis(120));
+    pump();
+    assert!(std::iter::from_fn(|| platform.pending_event()).any(|e| matches!(e, Event::StartPoll)));
+    assert!(platform.start_timer_running()); // Periodic, not a single timeout notification.
+    platform.hide();
+    std::thread::sleep(Duration::from_millis(120));
+    pump();
+    assert!(!platform.start_timer_running());
+    assert!(
+        !std::iter::from_fn(|| platform.pending_event()).any(|e| matches!(e, Event::StartPoll))
+    );
+    platform.startup_diagnostic("test-stage", Duration::from_millis(125), Some(E_FAIL.0), 0);
+    let text = std::fs::read_to_string("target/startup-diagnostics-test.txt").unwrap();
+    for field in [
+        "stage=test-stage",
+        "elapsed_ms=125",
+        "windows=10.0.",
+        "hresult=0x80004005",
+        "dpi=",
+        "foreground_class=",
+        "icon_loading=",
+    ] {
+        assert!(text.contains(field), "missing diagnostic field: {field}");
+    }
+    assert!(!text.contains("title=") && !text.contains("filename="));
+}
