@@ -795,3 +795,76 @@ fn localized_panel_animation_and_settings() {
         assert!(!matches!(event, Event::SelectGame(_)));
     }
 }
+
+#[test]
+#[ignore = "Small offscreen pause-control window and native event routing"]
+fn pause_controls_route_and_hide() {
+    let mut platform = Platform::create(false).unwrap();
+    let width = platform.area.rect.right - platform.area.rect.left;
+    let height = platform.area.rect.bottom - platform.area.rect.top;
+    platform.area.rect = RECT {
+        left: -32000,
+        top: -32000,
+        right: -32000 + width,
+        bottom: -32000 + height,
+    };
+    platform.pause_ui(true, false).unwrap();
+    let hwnd = platform.pause_menu.as_ref().unwrap().window.0;
+    let mut bounds = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut bounds).unwrap();
+    }
+    assert_eq!(
+        bounds.right - bounds.left,
+        (28.0 * platform.area.scale) as i32
+    );
+    assert!(!unsafe { IsWindowVisible(GetDlgItem(Some(hwnd), 201).unwrap()) }.as_bool());
+    platform.pause_ui(true, true).unwrap();
+    assert!(unsafe { IsWindowVisible(GetDlgItem(Some(hwnd), 201).unwrap()) }.as_bool());
+    let mut paint_surface = Surface::new(42, 42).unwrap();
+    paint_surface.clear();
+    let item = DRAWITEMSTRUCT {
+        CtlID: 200,
+        hwndItem: unsafe { GetDlgItem(Some(hwnd), 200).unwrap() },
+        hDC: paint_surface.dc,
+        rcItem: RECT {
+            right: 42,
+            bottom: 42,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_DRAWITEM,
+            Some(WPARAM(200)),
+            Some(LPARAM((&item as *const DRAWITEMSTRUCT) as isize)),
+        );
+    }
+    assert_ne!(
+        unsafe { GetPixel(paint_surface.dc, 10, 10) }.0,
+        0,
+        "The gear button must actually paint"
+    );
+
+    pump();
+    while platform.pending_event().is_some() {}
+    for id in 200..=204 {
+        unsafe {
+            SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(id)), Some(LPARAM(0)));
+        }
+        let event = platform.pending_event().unwrap();
+        assert!(matches!(
+            (id, event),
+            (200, Event::PauseToggle)
+                | (201, Event::Resume)
+                | (202, Event::GameSettings)
+                | (203, Event::Restart)
+                | (204, Event::Hide)
+        ));
+    }
+    platform.hide();
+    assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert!(!platform.timer);
+}

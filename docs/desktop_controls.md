@@ -162,3 +162,14 @@ The current six display names are Basketball, Snooker, Curling, Stack, Bowling a
 Settings remain in a separate native window. Language is shared across the panel, settings, tray and games; Follow system is the default, with explicit 简体中文 and English choices. Windows UI language, not regional formatting or timezone, determines the system choice. Chinese variants resolve to Simplified Chinese; other languages resolve to English. System language is re-evaluated at startup and when opening Settings. Save applies immediately; closing discards the draft, and persistence failures preserve the live language and hotkey. Existing settings files remain valid; the new field is language=system|zh-CN|en.
 
 User-facing copy is in src/shared/language.rs. Game rendering takes a resolved language, while score/foul feedback stays semantic. Native text bounds use font measurement and wrapping, with cached measurements; panel transitions cache their content and output bitmaps. Chinese uses Microsoft YaHei UI and English uses Segoe UI. See interface_validation.md for validation coverage and remaining manual checks.
+
+
+## Browse without leaving; desktop pause gear — 2026-12-05
+
+The carousel selection is only a browsing selection. The concrete active game enum identifies the running session. Browsing keeps that session, its input routing and geometry; the active card retains a Playing badge and the footer names the current game. Play on the same game resumes it; Play on a different game is the only selection action that replaces the session. This does not cache six game sessions. Stack still pauses on keyboard focus loss.
+
+A separate 28 by 28 native gear sits 16 logical pixels inside the work area's upper-left corner while a game is active. Clicking it expands a small Continue / Settings / Restart / Back to desktop menu and pauses simulation, AI and game timers without invoking game hide/rollback. Pending gestures and capture are canceled; object positions, velocities and scores are retained. Continue collapses the menu and resumes with a fresh host clock. Settings from this menu belongs to the running game, even if another card is being browsed; closing settings leaves the game paused. Restart starts the current game afresh. Esc and Back to desktop use normal overlay teardown. No full-screen input shield or new tuning settings are added.
+
+Validation for this iteration is intentionally limited to core gameplay/lifecycle tests, a small native pause-control routing test, formatting, Clippy and the release build. Real feel and visual acceptance are left to the user; no broad settings/DPI or performance tuning run is claimed.
+
+For this iteration, the running executable locked target/release/deskplay.exe. The new acceptance build is target/next-build/release/deskplay.exe; neither the running previous build nor the project-root DeskPlay.exe was overwritten. Exit the previous instance before opening this build.

@@ -10,6 +10,7 @@ mod images;
 mod input;
 mod locale;
 mod panel;
+mod pause_menu;
 mod renderer;
 mod settings_window;
 #[cfg(test)]
@@ -52,6 +53,9 @@ const EXIT_SHORTCUT: Shortcut = Shortcut {
 const EVENTS_READY: u32 = WM_APP + 3;
 
 pub enum Event {
+    PauseToggle,
+    Resume,
+    GameSettings,
     LanguageChanged,
     Play,
     Restart,
@@ -103,6 +107,7 @@ enum NativeEvent {
 }
 
 thread_local! {
+    static PAUSE_WINDOW:std::cell::Cell<HWND>=const {std::cell::Cell::new(HWND(std::ptr::null_mut()))};
     static STATUS_TEXT:std::cell::Cell<Text>=const {std::cell::Cell::new(Text::Ready)};
     static GAME_KEYS: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     // Callbacks only enqueue data; no application borrow crosses a reentrant Win32 call.
@@ -148,6 +153,7 @@ fn request_quit() {
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let is_control = CONTROL.with(|c| c.get()) == hwnd;
     let is_settings = SETTINGS.with(|c| c.get()) == hwnd;
+    let is_pause = PAUSE_WINDOW.with(|h| h.get()) == hwnd;
     let is_layer = LAYERS.with(|v| v.get().contains(&hwnd));
     if message != 0 && message == TASKBAR_MESSAGE.with(|c| c.get()) {
         enqueue(NativeEvent::RecreateTray);
@@ -178,6 +184,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             }
             return unsafe { DefWindowProcW(hwnd, message, wp, lp) };
         }
+        WM_PAINT if is_pause => {
+            pause_menu::PauseMenu::paint(hwnd);
+            return LRESULT(0);
+        }
         WM_PAINT if is_settings => {
             panel::paint_settings(hwnd);
             return LRESULT(0);
@@ -186,8 +196,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: 
             panel::paint(hwnd);
             return LRESULT(0);
         }
-        WM_ERASEBKGND if is_control || is_settings => return LRESULT(1),
-        WM_DRAWITEM if is_control || is_settings => {
+        WM_ERASEBKGND if is_control || is_settings || is_pause => return LRESULT(1),
+        WM_DRAWITEM if is_control || is_settings || is_pause => {
             // SAFETY: Windows supplies a valid DRAWITEMSTRUCT for this synchronous message.
             unsafe {
                 panel::draw_button(&*(lp.0 as *const DRAWITEMSTRUCT));
@@ -452,6 +462,7 @@ pub struct Platform {
     _window_hook: Hook,
     tray: Option<tray::Tray>,
     settings_window: Option<SettingsWindow>,
+    pause_menu: Option<pause_menu::PauseMenu>,
     configuration: Settings,
     settings_page: SettingsPage,
     area_inset: f32,
@@ -560,7 +571,7 @@ impl Platform {
         Self::create_configured(true, configuration)
     }
     #[cfg(test)]
-    fn create(show_panel: bool) -> Result<Self> {
+    pub(crate) fn create(show_panel: bool) -> Result<Self> {
         Self::create_configured(show_panel, Settings::default())
     }
 
@@ -751,6 +762,7 @@ impl Platform {
                 _window_hook: window_hook,
                 tray,
                 settings_window: None,
+                pause_menu: None,
                 configuration,
                 settings_page: SettingsPage {
                     title: "Settings",
@@ -803,6 +815,34 @@ impl Platform {
         self.area_inset = inset;
         self.refresh_geometry()
     }
+    pub fn pause_ui(&mut self, visible: bool, expanded: bool) -> Result<()> {
+        if visible {
+            if self.pause_menu.is_none() {
+                self.pause_menu = Some(pause_menu::PauseMenu::new()?);
+            }
+            let margin = (16.0 * self.area.scale) as i32;
+            self.pause_menu.as_mut().unwrap().show(
+                self.area.rect.left + margin,
+                self.area.rect.top + margin,
+                self.area.scale,
+                expanded,
+            )?;
+        } else if let Some(menu) = &mut self.pause_menu {
+            menu.hide();
+        }
+        Ok(())
+    }
+    pub fn running_game(&self, index: Option<usize>) {
+        panel::set_running(index);
+        self.status(if index.is_some() {
+            Text::Playing
+        } else {
+            Text::Ready
+        });
+        unsafe {
+            let _ = InvalidateRect(Some(self.control.0), None, false);
+        }
+    }
     pub fn game_title(&self, index: usize, direction: i32) {
         panel::set_game(self.control.0, index, direction);
     }
@@ -825,6 +865,9 @@ impl Platform {
             }
         }
         self.status(STATUS_TEXT.with(|v| v.get()));
+        if let Some(menu) = &self.pause_menu {
+            menu.refresh();
+        }
         if let Ok(font) =
             panel::Font::status(unsafe { GetDpiForWindow(self.control.0) } as f32 / 96.0)
         {
@@ -915,12 +958,22 @@ impl Platform {
     }
     pub fn status(&self, value: Text) {
         STATUS_TEXT.with(|v| v.set(value));
-        let wide: Vec<_> = self
-            .language()
-            .text(value)
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
+        let text = if matches!(value, Text::Playing | Text::Paused) {
+            panel::running().map_or_else(
+                || self.language().text(value).to_string(),
+                |i| {
+                    let name = crate::shared::language::GAME_NAMES[i];
+                    if value == Text::Playing {
+                        self.language().format(Text::NowPlaying, &[&name])
+                    } else {
+                        format!("{} · {}", name, self.language().text(value))
+                    }
+                },
+            )
+        } else {
+            self.language().text(value).to_owned()
+        };
+        let wide: Vec<_> = text.encode_utf16().chain(Some(0)).collect();
         unsafe {
             let _ = SetWindowTextW(self.status, PCWSTR(wide.as_ptr()));
         }
@@ -1075,6 +1128,9 @@ impl Platform {
         Ok(())
     }
     pub fn hide(&mut self) {
+        if let Some(menu) = &mut self.pause_menu {
+            menu.hide();
+        }
         self.layer_positions = [None; 3];
         self.finish_start(false);
         let _ = self.animate(false);
@@ -1216,6 +1272,18 @@ impl Platform {
                     0 => return Ok(Event::Quit),
                     _ => {}
                 }
+                if let Some(menu) = &self.pause_menu
+                    && (message.hwnd == menu.window.0
+                        || IsChild(menu.window.0, message.hwnd).as_bool())
+                {
+                    if message.message == WM_KEYDOWN && message.wParam.0 == VK_ESCAPE.0 as usize {
+                        enqueue(NativeEvent::Hide);
+                        continue;
+                    }
+                    if IsDialogMessageW(menu.window.0, &message).as_bool() {
+                        continue;
+                    }
+                }
                 if let Some(form) = &self.settings_window
                     && (message.hwnd == form.window.0
                         || IsChild(form.window.0, message.hwnd).as_bool())
@@ -1280,6 +1348,11 @@ impl Platform {
         }
         while let Some(event) = EVENTS.with_borrow_mut(|q| q.pop_front()) {
             return Some(match event {
+                NativeEvent::Command(200) => Event::PauseToggle,
+                NativeEvent::Command(201) => Event::Resume,
+                NativeEvent::Command(202) => Event::GameSettings,
+                NativeEvent::Command(203) => Event::Restart,
+                NativeEvent::Command(204) => Event::Hide,
                 NativeEvent::LanguageChanged => Event::LanguageChanged,
                 NativeEvent::PanelTick => {
                     if let Some(direction) = panel::tick(self.control.0) {
@@ -1586,6 +1659,20 @@ impl Platform {
         }
     }
     fn open_settings(&mut self) {
+        self.open_settings_for(self.settings_page);
+    }
+    pub fn game_settings(&mut self, page: SettingsPage) {
+        self.settings_window = None;
+        self.open_settings_for(page);
+    }
+    fn open_settings_for(&mut self, page: SettingsPage) {
+        if self
+            .settings_window
+            .as_ref()
+            .is_some_and(|form| form.page.title != page.title)
+        {
+            self.settings_window = None;
+        }
         panel::settle(self.control.0);
         let previous = self.language();
         self.refresh_language();
@@ -1598,7 +1685,7 @@ impl Platform {
             }
             return;
         }
-        match SettingsWindow::new(self.control.0, self.configuration, self.settings_page) {
+        match SettingsWindow::new(self.control.0, self.configuration, page) {
             Ok(form) => self.settings_window = Some(form),
             Err(_) => self.status(Text::SettingsUnavailable),
         }
@@ -1693,7 +1780,7 @@ impl Platform {
     }
     pub fn sync_layers(&self) {
         struct Order {
-            overlays: [HWND; 3],
+            overlays: [HWND; 4],
             anchor: Option<HWND>,
         }
         unsafe extern "system" fn visit(hwnd: HWND, parameter: LPARAM) -> windows::core::BOOL {
@@ -1722,12 +1809,27 @@ impl Platform {
         }
         unsafe {
             let mut order = Order {
-                overlays: [self.actor.0, self.preview.0, self.scenery.0],
+                overlays: [
+                    self.actor.0,
+                    self.preview.0,
+                    self.scenery.0,
+                    self.pause_menu
+                        .as_ref()
+                        .map_or(HWND::default(), |m| m.window.0),
+                ],
                 anchor: None,
             };
             let _ = EnumWindows(Some(visit), LPARAM((&mut order as *mut Order) as isize));
             // Each insertion follows the lowest ordinary window. Last inserted is the top sprite.
-            for hwnd in [self.scenery.0, self.preview.0, self.actor.0] {
+            for hwnd in [
+                self.scenery.0,
+                self.preview.0,
+                self.actor.0,
+                order.overlays[3],
+            ] {
+                if hwnd.is_invalid() {
+                    continue;
+                }
                 let _ = SetWindowPos(
                     hwnd,
                     Some(order.anchor.unwrap_or(HWND_TOP)),

@@ -106,6 +106,47 @@ pub fn set_shortcut(value: &str) {
     SHORTCUT.with_borrow_mut(|s| *s = value.to_owned());
     invalidate();
 }
+thread_local! {static RUNNING:std::cell::Cell<Option<usize>>=const {std::cell::Cell::new(None)};}
+pub fn running() -> Option<usize> {
+    RUNNING.with(|v| v.get())
+}
+pub fn set_running(index: Option<usize>) {
+    if RUNNING.with(|v| v.replace(index)) != index {
+        invalidate();
+    }
+}
+pub fn paint_pause(hwnd: HWND) {
+    // SAFETY: the native callback owns this HWND and the paint DC is scoped here.
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = BeginPaint(hwnd, &mut paint);
+        let mut bounds = RECT::default();
+        let _ = GetClientRect(hwnd, &mut bounds);
+        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        if let Ok(surface) = Surface::new(bounds.right.max(1), bounds.bottom.max(1)) {
+            background(surface.dc, bounds.right, bounds.bottom);
+            rounded(
+                surface.dc,
+                bounds,
+                (12.0 * scale) as i32,
+                BACKGROUND,
+                BACKGROUND,
+            );
+            let _ = BitBlt(
+                dc,
+                0,
+                0,
+                bounds.right,
+                bounds.bottom,
+                Some(surface.dc),
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+        let _ = EndPaint(hwnd, &paint);
+    }
+}
 pub const ANIMATION_TIMER: usize = 3;
 #[derive(Default)]
 struct Carousel {
@@ -231,7 +272,15 @@ fn card(index: usize, scale: f32) -> Result<Surface> {
     );
     text(
         surface.dc,
-        locale::current().text(GAME_HINTS[index]),
+        &if running() == Some(index) {
+            format!(
+                "{} · {}",
+                locale::current().text(GAME_HINTS[index]),
+                locale::current().text(Text::Playing)
+            )
+        } else {
+            locale::current().text(GAME_HINTS[index]).into()
+        },
         rect(scale, 0.0, 35.0, 208.0, 22.0),
         12.0,
         scale,
@@ -512,11 +561,15 @@ fn button(dc: HDC, id: u32, bounds: RECT, scale: f32, label: &str, state: u32) {
             3 | 16 => "×",
             4 => "‹",
             5 => "›",
-            6 => "⚙",
+            6 | 200 => "⚙",
             _ => label,
         },
         bounds,
-        if matches!(id, 3..=6 | 16) { 18.0 } else { 13.0 },
+        if matches!(id, 3..=6 | 16 | 200) {
+            18.0
+        } else {
+            13.0
+        },
         scale,
         ink,
         true,

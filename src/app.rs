@@ -78,6 +78,17 @@ enum Game {
     GoalHockey(goal_hockey::Game),
 }
 impl Game {
+    fn selection(&self) -> Selection {
+        match self {
+            Self::Basketball(_) => Selection::Basketball,
+            Self::Snooker(_) => Selection::Snooker,
+            Self::Curling(_) => Selection::Curling,
+            Self::Blocks(_) => Selection::Blocks,
+            Self::Bowling(_) => Selection::Bowling,
+            Self::GoalHockey(_) => Selection::GoalHockey,
+        }
+    }
+
     fn new(selected: Selection, w: f32, h: f32) -> Self {
         match selected {
             Selection::Basketball => Self::Basketball(BasketballSession::new(w, h)),
@@ -255,6 +266,7 @@ struct App {
     active: bool,
     starting: bool,
     suspended: bool,
+    paused: bool,
     // Dropped before native platform teardown on every exit path.
     desktop: Option<DesktopVisibility>,
     configuration: Settings,
@@ -263,6 +275,58 @@ struct App {
     placement: Option<Placement>,
 }
 impl App {
+    fn browse(&mut self, platform: &mut Platform, direction: i32) {
+        self.selection = self.selection.cycle(direction);
+        platform.settings_page(self.selection.settings_page());
+        platform.game_title(self.selection.index(), direction);
+        if !self.active && !self.starting {
+            platform.status(Text::Ready);
+        }
+    }
+
+    fn pause(&mut self, platform: &mut Platform, paused: bool) {
+        if !self.active {
+            return;
+        }
+        self.paused = paused;
+        self.cancel_placement();
+        self.game.cancel();
+        self.game.focus(!paused);
+        platform.release_capture();
+        self.invalidate();
+        platform.status(if paused { Text::Paused } else { Text::Playing });
+        if !paused && self.game.selection() == Selection::Blocks {
+            platform.focus_game();
+        }
+    }
+    fn prepare_selected(&mut self, platform: &mut Platform) -> windows::core::Result<()> {
+        self.hide(platform);
+        if self.selection != self.game.selection() {
+            platform.set_area_inset(if self.selection == Selection::Basketball {
+                16.0
+            } else {
+                0.0
+            })?;
+            let (w, h) = platform.dimensions();
+            self.game = Game::new(self.selection, w, h);
+            self.game.configure(self.configuration);
+            self.invalidate();
+        }
+        platform.keyboard_input(self.game.selection() == Selection::Blocks);
+        Ok(())
+    }
+    fn start_selected(&mut self, platform: &mut Platform) -> windows::core::Result<()> {
+        self.prepare_selected(platform)?;
+        self.starting = true;
+        platform.refresh_icons();
+        platform.status(Text::Opening);
+        if platform.show_desktop().is_err() {
+            self.starting = false;
+            platform.finish_start(true);
+        }
+        Ok(())
+    }
+
     fn cancel_placement(&mut self) -> bool {
         if let Some(drag) = self.placement.take() {
             self.game.restore_icon(drag.id, drag.original);
@@ -288,6 +352,8 @@ impl App {
         self.cancel_placement();
         self.starting = false;
         self.active = false;
+        self.paused = false;
+        platform.running_game(None);
         self.game.hide();
         platform.hide();
         self.desktop = None;
@@ -352,6 +418,7 @@ pub fn run() -> windows::core::Result<()> {
         active: false,
         starting: false,
         suspended: false,
+        paused: false,
         desktop: None,
         configuration,
         icons: vec![],
@@ -371,34 +438,36 @@ pub fn run() -> windows::core::Result<()> {
                 redraw = true;
             }
             Event::SelectGame(direction) => {
-                app.hide(&mut platform);
-                app.selection = app.selection.cycle(direction);
-                platform.keyboard_input(app.selection == Selection::Blocks);
-                platform.settings_page(app.selection.settings_page());
-                platform.set_area_inset(if app.selection == Selection::Basketball {
-                    16.0
-                } else {
-                    0.0
-                })?;
-                let (w, h) = platform.dimensions();
-                app.game = Game::new(app.selection, w, h);
-                app.invalidate();
-                platform.game_title(app.selection.index(), direction);
-                platform.status(Text::Ready);
+                app.browse(&mut platform, direction);
             }
             Event::Play | Event::Toggle if !app.active && !app.starting => {
-                app.hide(&mut platform);
-                app.starting = true;
-                platform.refresh_icons();
-                platform.status(Text::Opening);
-                if platform.show_desktop().is_err() {
-                    app.starting = false;
-                    platform.finish_start(true);
-                }
+                app.start_selected(&mut platform)?;
             }
             Event::Play if app.active => {
-                platform.show_desktop()?;
-                platform.finish_start(false);
+                if app.selection == app.game.selection() {
+                    app.pause(&mut platform, false);
+                    platform.show_desktop()?;
+                    platform.finish_start(false);
+                    restack = true;
+                    redraw = true;
+                } else {
+                    app.start_selected(&mut platform)?;
+                }
+            }
+            Event::PauseToggle if app.active && !app.suspended => {
+                app.pause(&mut platform, !app.paused);
+                redraw = true;
+                restack = true;
+            }
+            Event::Resume if app.active && !app.suspended => {
+                app.pause(&mut platform, false);
+                redraw = true;
+                restack = true;
+            }
+            Event::GameSettings if app.active && !app.suspended => {
+                app.pause(&mut platform, true);
+                platform.game_settings(app.game.selection().settings_page());
+                redraw = true;
                 restack = true;
             }
             Event::Hide | Event::Toggle => {
@@ -414,11 +483,11 @@ pub fn run() -> windows::core::Result<()> {
                 app.invalidate();
                 redraw = true;
             }
-            Event::Key(key, down) if app.active && !app.suspended => {
+            Event::Key(key, down) if app.active && !app.suspended && !app.paused => {
                 app.game.key(key, down);
                 redraw = true;
             }
-            Event::GameFocus(focused) if app.active && !app.suspended => {
+            Event::GameFocus(focused) if app.active && !app.suspended && !app.paused => {
                 app.game.focus(focused);
                 redraw = true;
             }
@@ -487,11 +556,12 @@ pub fn run() -> windows::core::Result<()> {
                 app.cancel_placement();
                 app.game.configure(app.configuration);
                 app.game.restart();
+                app.pause(&mut platform, false);
                 platform.release_capture();
                 app.invalidate();
                 redraw = true;
             }
-            Event::DoubleDown(p) if app.active && !app.suspended => {
+            Event::DoubleDown(p) if app.active && !app.suspended && !app.paused => {
                 app.cancel_placement();
                 app.game.cancel();
                 platform.release_capture();
@@ -506,20 +576,20 @@ pub fn run() -> windows::core::Result<()> {
                 app.scene_dirty = true;
                 redraw = true;
             }
-            Event::Down(p) if app.active && !app.suspended => {
+            Event::Down(p) if app.active && !app.suspended && !app.paused => {
                 app.cancel_placement();
                 app.begin_input(p, &mut platform);
                 app.scene_dirty = true;
                 redraw = true;
             }
-            Event::Move(p) if app.active && !app.suspended => {
+            Event::Move(p) if app.active && !app.suspended && !app.paused => {
                 redraw = if let Some(drag) = &app.placement {
                     app.game.place_icon(drag.id, drag.position(p))
                 } else {
                     app.game.aim(p)
                 };
             }
-            Event::Up(p) if app.active && !app.suspended => {
+            Event::Up(p) if app.active && !app.suspended && !app.paused => {
                 if let Some(drag) = app.placement.take() {
                     app.game.place_icon(drag.id, drag.position(p));
                 } else {
@@ -537,7 +607,7 @@ pub fn run() -> windows::core::Result<()> {
                 }
                 platform.release_capture();
             }
-            Event::Tick if app.active && !app.suspended && app.game.needs_tick() => {
+            Event::Tick if app.active && !app.suspended && !app.paused && app.game.needs_tick() => {
                 let now = Instant::now();
                 app.game.update(now.duration_since(last_tick).as_secs_f32());
                 last_tick = now;
@@ -560,6 +630,8 @@ pub fn run() -> windows::core::Result<()> {
                         app.game.resize(w, h);
                         app.active = true;
                         app.suspended = false;
+                        app.paused = false;
+                        platform.running_game(Some(app.game.selection().index()));
                         app.invalidate();
                         platform.status(Text::Playing);
                         redraw = true;
@@ -573,12 +645,13 @@ pub fn run() -> windows::core::Result<()> {
             }
         }
         app.game.configure(app.configuration);
-        let next_tick = app.active && !app.suspended && app.game.needs_tick();
+        let next_tick = app.active && !app.suspended && !app.paused && app.game.needs_tick();
         if next_tick && !ticking {
             last_tick = Instant::now();
         }
         platform.animate(next_tick)?;
         ticking = next_tick;
+        platform.pause_ui(app.active && !app.suspended, app.paused)?;
         if app.active && !app.suspended {
             if redraw {
                 app.render(&mut platform)?;
@@ -586,7 +659,10 @@ pub fn run() -> windows::core::Result<()> {
             if restack {
                 platform.restore_layers()?;
                 platform.sync_layers();
-                if app.selection == Selection::Blocks && platform.desktop_is_foreground() {
+                if app.game.selection() == Selection::Blocks
+                    && !app.paused
+                    && platform.desktop_is_foreground()
+                {
                     platform.focus_game();
                 }
             }
@@ -599,6 +675,50 @@ pub fn run() -> windows::core::Result<()> {
 mod tests {
     use super::*;
     use crate::shared::language::Language;
+    #[test]
+    fn browsing_and_pause_preserve_the_running_shot_until_play() {
+        let mut platform = Platform::create(false).unwrap();
+        let mut app = App {
+            selection: Selection::Snooker,
+            game: Game::new(Selection::Snooker, 1280.0, 720.0),
+            active: true,
+            starting: false,
+            suspended: false,
+            paused: false,
+            desktop: None,
+            configuration: Settings::default(),
+            icons: vec![],
+            scene_dirty: true,
+            placement: None,
+        };
+        if let Game::Snooker(g) = &mut app.game {
+            let p = g.balls[0].p;
+            g.begin(p);
+            g.aim(Point::new(p.x - 140.0, p.y));
+            g.release();
+            g.update(0.05);
+        }
+        let snapshot = if let Game::Snooker(g) = &app.game {
+            (g.balls[0].p, g.balls[0].v, g.score)
+        } else {
+            unreachable!()
+        };
+        app.browse(&mut platform, 1);
+        app.browse(&mut platform, 1);
+        assert!(
+            app.active
+                && app.selection == Selection::Blocks
+                && app.game.selection() == Selection::Snooker
+        );
+        app.pause(&mut platform, true);
+        assert!(app.paused && app.game.needs_tick());
+        app.pause(&mut platform, false);
+        if let Game::Snooker(g) = &app.game {
+            assert_eq!((g.balls[0].p, g.balls[0].v, g.score), snapshot);
+        }
+        app.prepare_selected(&mut platform).unwrap();
+        assert!(app.game.selection() == Selection::Blocks && !app.active && !app.paused);
+    }
     #[test]
     fn switching_and_interrupted_shot() {
         for (i, &game) in Selection::ALL.iter().enumerate() {

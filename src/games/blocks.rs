@@ -1,7 +1,7 @@
 use crate::shared::language::{Language, Text};
 use crate::shared::{GameKey, Icon, Point, Primitive, random::Random};
 use std::sync::Arc;
-const W: usize = 10;
+const W: usize = 12;
 const H: usize = 20;
 const SHAPES: [[(i32, i32); 4]; 7] = [
     [(0, 1), (1, 1), (2, 1), (3, 1)],
@@ -59,6 +59,10 @@ pub struct Game {
     lock: f32,
     resets: u8,
     fragments: Vec<Fragment>,
+    clearing: u32,
+    clear_time: f32,
+    feedback: Option<(u32, u32)>,
+    feedback_time: f32,
 }
 impl Game {
     pub fn new(width: f32, height: f32) -> Self {
@@ -69,7 +73,7 @@ impl Game {
             piece: Piece {
                 kind: 0,
                 rotation: 0,
-                x: 3,
+                x: W as i32 / 2 - 2,
                 y: 0,
             },
             next: 0,
@@ -85,6 +89,10 @@ impl Game {
             lock: 0.0,
             resets: 0,
             fragments: vec![],
+            clearing: 0,
+            clear_time: 0.0,
+            feedback: None,
+            feedback_time: 0.0,
         };
         g.next = g.take();
         g.spawn();
@@ -104,7 +112,7 @@ impl Game {
         self.piece = Piece {
             kind: self.next,
             rotation: 0,
-            x: 3,
+            x: W as i32 / 2 - 2,
             y: 0,
         };
         self.next = self.take();
@@ -165,12 +173,12 @@ impl Game {
     }
     fn layout(&self) -> (f32, Point) {
         let cell = ((self.height - 96.0) / 20.0)
-            .min((self.width - 160.0) / 14.0)
+            .min((self.width - 160.0) / (W as f32 + 4.0))
             .clamp(4.0, 40.0);
         (
             cell,
             Point::new(
-                (self.width - 10.0 * cell) * 0.5,
+                (self.width - W as f32 * cell) * 0.5,
                 (self.height - 20.0 * cell) * 0.5 + 16.0,
             ),
         )
@@ -180,11 +188,12 @@ impl Game {
             self.board[y as usize][x as usize] = Some(self.piece.kind);
         }
         let (cell, origin) = self.layout();
-        let mut kept = Vec::new();
+
         let mut cleared = 0;
         for (y, row) in self.board.iter().enumerate() {
             if row.iter().all(Option::is_some) {
                 cleared += 1;
+                self.clearing |= 1 << y;
                 for (x, kind) in row.iter().enumerate() {
                     for _ in 0..3 {
                         self.fragments.push(Fragment {
@@ -201,17 +210,38 @@ impl Game {
                         });
                     }
                 }
-            } else {
-                kept.push(*row);
             }
         }
-        self.board = [[None; W]; H];
-        let offset = H - kept.len();
-        for (i, row) in kept.into_iter().enumerate() {
-            self.board[offset + i] = row;
+        if cleared == 0 {
+            self.spawn();
+        } else {
+            self.clear_time = 0.12;
+            self.held = [false; 5];
         }
-        self.score += [0, 100, 300, 500, 800][cleared] * (self.lines / 10 + 1);
-        self.lines += cleared as u32;
+    }
+    fn finish_clear(&mut self) {
+        if self.clearing == 0 {
+            return;
+        }
+        let count = self.clearing.count_ones();
+        let kept = self
+            .board
+            .iter()
+            .enumerate()
+            .filter(|(y, _)| self.clearing & (1 << y) == 0)
+            .map(|(_, row)| *row)
+            .collect::<Vec<_>>();
+        self.board = [[None; W]; H];
+        for (i, row) in kept.into_iter().enumerate() {
+            self.board[count as usize + i] = row;
+        }
+        let points = [0, 100, 300, 500, 800][count as usize] * (self.lines / 10 + 1);
+        self.score += points;
+        self.lines += count;
+        self.feedback = Some((count, points));
+        self.feedback_time = 1.1;
+        self.clearing = 0;
+        self.clear_time = 0.0;
         self.spawn();
     }
     pub fn key(&mut self, key: GameKey, down: bool) {
@@ -220,7 +250,7 @@ impl Game {
             self.held[i] = false;
             return;
         }
-        if self.paused || self.over || self.held[i] {
+        if self.paused || self.over || self.clearing != 0 || self.held[i] {
             return;
         }
         self.held[i] = true;
@@ -249,7 +279,7 @@ impl Game {
         self.repeat = 0.0;
     }
     pub fn needs_tick(&self) -> bool {
-        !self.paused && (!self.over || !self.fragments.is_empty())
+        !self.paused && (!self.over || !self.fragments.is_empty() || self.feedback_time > 0.0)
     }
     pub fn update(&mut self, dt: f32) {
         if self.paused {
@@ -263,6 +293,15 @@ impl Game {
             f.v.y += 150.0 * dt;
         }
         self.fragments.retain(|f| f.life > 0.0);
+        self.feedback_time = (self.feedback_time - dt).max(0.0);
+        if self.clearing != 0 {
+            self.clear_time -= dt;
+            if self.clear_time <= 0.0 {
+                self.finish_clear();
+            }
+            return;
+        }
+
         if self.over {
             return;
         }
@@ -352,13 +391,32 @@ impl Game {
                 }
             }
         }
-        if !self.over {
+        if !self.over && self.clearing == 0 {
             for (x, y) in self.piece.cells() {
                 block(x as f32, y as f32, self.piece.kind);
             }
         }
         for (x, y) in SHAPES[self.next] {
-            block(11.0 + x as f32, 2.0 + y as f32, self.next);
+            block(W as f32 + 1.0 + x as f32, 2.0 + y as f32, self.next);
+        }
+        for y in 0..H {
+            if self.clearing & (1 << y) != 0 {
+                out.push(Primitive::Line {
+                    from: Point::new(o.x, o.y + (y as f32 + 0.5) * c),
+                    to: Point::new(o.x + W as f32 * c, o.y + (y as f32 + 0.5) * c),
+                    color: 0x70707070,
+                    width: c * 0.85,
+                });
+            }
+        }
+        if self.feedback_time > 0.0
+            && let Some((lines, points)) = self.feedback
+        {
+            out.push(Primitive::Text {
+                at: Point::new(o.x, o.y + H as f32 * c + 6.0),
+                text: language.format(Text::StackCleared, &[&lines, &points]),
+                size: 15.0,
+            });
         }
         for f in &self.fragments {
             let a = (f.life / 0.4 * 255.0) as u32;
@@ -376,12 +434,12 @@ impl Game {
             size: 16.0,
         });
         out.push(Primitive::Text {
-            at: Point::new(o.x + 11.0 * c, o.y),
+            at: Point::new(o.x + (W as f32 + 1.0) * c, o.y),
             text: language.text(Text::NextPiece).into(),
             size: 14.0,
         });
         out.push(Primitive::Text {
-            at: Point::new(16.0, 16.0),
+            at: Point::new(64.0, 16.0),
             text: if self.over {
                 language.text(Text::StackOver)
             } else if self.paused {
@@ -391,6 +449,11 @@ impl Game {
             }
             .into(),
             size: 14.0,
+        });
+        out.push(Primitive::Text {
+            at: Point::new(64.0, 42.0),
+            text: language.text(Text::StackRule).into(),
+            size: 13.0,
         });
         out
     }
@@ -413,6 +476,7 @@ mod tests {
         };
         assert!(g.fits(g.piece));
         g.lock_piece();
+        g.finish_clear();
         assert_eq!(g.score, 800);
         assert_eq!(g.lines, 4);
         assert!(g.board.iter().flatten().all(Option::is_none));
@@ -444,6 +508,34 @@ mod tests {
         assert_eq!(g.piece.rotation, 0);
     }
     #[test]
+    fn twelve_columns_clear_after_feedback_without_buffered_input() {
+        let mut g = Game::new(1280.0, 720.0);
+        assert_eq!(W, 12);
+        g.board[19] = [Some(0); W];
+        g.board[19][4] = None;
+        g.board[19][5] = None;
+        g.piece = Piece {
+            kind: 1,
+            rotation: 0,
+            x: 3,
+            y: 18,
+        };
+        g.lock_piece();
+        assert!(g.clearing != 0);
+        assert_eq!(g.score, 0);
+        let x = g.piece.x;
+        g.key(GameKey::Right, true);
+        g.key(GameKey::Space, true);
+        assert_eq!(g.piece.x, x);
+        for _ in 0..3 {
+            g.update(0.05);
+        }
+        assert_eq!(g.score, 100);
+        assert_eq!(g.clearing, 0);
+        assert_eq!(g.feedback, Some((1, 100)));
+        assert!(g.held.iter().all(|held| !*held));
+    }
+    #[test]
     fn bag_and_bounds() {
         let mut g = Game::new(1280.0, 720.0);
         g.bag.clear();
@@ -472,6 +564,7 @@ mod tests {
             y: 18,
         };
         g.lock_piece();
+        g.finish_clear();
         assert_eq!(g.score, 100);
         assert_eq!(g.lines, 1);
         g.focus(false);

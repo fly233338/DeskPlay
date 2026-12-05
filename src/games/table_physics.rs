@@ -37,14 +37,14 @@ pub fn speed(p: Point) -> f32 {
 pub fn moving(balls: &[Ball]) -> bool {
     balls.iter().any(|b| b.live && speed(b.v) > 0.0)
 }
-pub fn travel(ball: &mut Ball, friction: f32) {
+pub fn travel(ball: &mut Ball, friction: f32, dt: f32) {
     if !ball.live {
         return;
     }
-    ball.p.x += ball.v.x * STEP;
-    ball.p.y += ball.v.y * STEP;
+    ball.p.x += ball.v.x * dt;
+    ball.p.y += ball.v.y * dt;
     let v = speed(ball.v);
-    let next = (v - friction * STEP).max(0.0);
+    let next = (v - friction * dt).max(0.0);
     if v > 0.0 {
         ball.v.x *= next / v;
         ball.v.y *= next / v;
@@ -165,7 +165,7 @@ mod tests {
         assert!(b[0].v.x.abs() < 0.01);
         assert_eq!(b[1].v.x, 100.);
         for _ in 0..240 {
-            travel(&mut b[1], 100.);
+            travel(&mut b[1], 100., STEP);
         }
         assert!(!moving(&b));
     }

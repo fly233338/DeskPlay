@@ -32,6 +32,37 @@ fn sweep(p: Point, v: Point, r: f32, limit: f32) -> Option<f32> {
     let t = (-approach - disc.sqrt()) / a;
     (t >= 0.0 && t <= limit).then_some(t)
 }
+// Rounded flat paddle: a horizontal segment in field coordinates, rotated on screen.
+fn sweep_paddle(p: Point, v: Point, half: f32, radius: f32, limit: f32) -> Option<(f32, Point)> {
+    let mut result = None;
+    let mut best = limit;
+    let nearest = Point::new(p.x.clamp(-half, half), 0.0);
+    let delta = sub(p, nearest);
+    let distance = length(delta);
+    if distance < radius && distance > 0.001 && dot(delta, v) < 0.0 {
+        return Some((0.0, mul(delta, 1.0 / distance)));
+    }
+    for side in [-1.0, 1.0] {
+        if v.y * side < 0.0 {
+            let t = (side * radius - p.y) / v.y;
+            let x = p.x + v.x * t;
+            if t >= 0.0 && t <= best && x.abs() <= half {
+                best = t;
+                result = Some((t, Point::new(0.0, side)));
+            }
+        }
+    }
+    for x in [-half, half] {
+        let relative = sub(p, Point::new(x, 0.0));
+        if let Some(t) = sweep(relative, v, radius, best) {
+            let normal = add(relative, mul(v, t));
+            let d = length(normal).max(0.001);
+            best = t;
+            result = Some((t, mul(normal, 1.0 / d)));
+        }
+    }
+    result
+}
 pub struct Game {
     width: f32,
     height: f32,
@@ -51,6 +82,9 @@ pub struct Game {
     rng: Random,
     ai_target: Point,
     ai_clock: f32,
+    defending: bool,
+    mistake_time: f32,
+    mistake_cooldown: f32,
 }
 impl Game {
     pub fn new(width: f32, height: f32) -> Self {
@@ -75,6 +109,9 @@ impl Game {
             rng: Random::fresh(),
             ai_target: Point::default(),
             ai_clock: 0.0,
+            defending: false,
+            mistake_time: 0.0,
+            mistake_cooldown: 0.0,
         };
         g.serve();
         g
@@ -94,7 +131,7 @@ impl Game {
         )
     }
     fn radii(&self) -> (f32, f32) {
-        (12.0 * self.scale(), 26.0 * self.scale())
+        (12.0 * self.scale(), 32.0 * self.scale())
     }
     fn goal(&self) -> (f32, f32) {
         (
@@ -126,6 +163,8 @@ impl Game {
         self.stalled = 0.0;
         self.accumulator = 0.0;
         self.ai_clock = 0.0;
+        self.defending = false;
+        self.mistake_time = 0.0;
         self.difficulty = self.pending;
     }
     pub fn configure(&mut self, difficulty: Difficulty) {
@@ -136,7 +175,11 @@ impl Game {
     }
     pub fn begin(&mut self, p: Point) -> bool {
         let p = self.screen_to_field(p);
-        if self.played >= 10 || p.distance(self.paddles[0]) > self.radii().1 + 8.0 {
+        if self.played >= 10 || {
+            let d = sub(p, self.paddles[0]);
+            length(Point::new((d.x.abs() - 26.0 * self.scale()).max(0.0), d.y))
+                > 6.0 * self.scale() + 8.0
+        } {
             return false;
         }
         self.dragging = true;
@@ -177,9 +220,9 @@ impl Game {
         Point::new(
             p.x.clamp(l + radius, r - radius),
             if side == 0 {
-                p.y.clamp(mid + radius, b - radius)
+                p.y.clamp(mid + 6.0 * self.scale(), b - 6.0 * self.scale())
             } else {
-                p.y.clamp(t + radius, mid - radius)
+                p.y.clamp(t + 6.0 * self.scale(), mid - 6.0 * self.scale())
             },
         )
     }
@@ -188,10 +231,23 @@ impl Game {
         let (_, _, top, bottom) = self.area();
         let mid = (top + bottom) * 0.5;
         let (delay, predict, error) = match self.difficulty {
-            Difficulty::Easy => (0.24, 0.12, 50.0),
-            Difficulty::Normal => (0.14, 0.25, 26.0),
-            Difficulty::Hard => (0.075, 0.40, 10.0),
+            Difficulty::Easy => (0.30, 0.08, 65.0),
+            Difficulty::Normal => (0.22, 0.16, 40.0),
+            Difficulty::Hard => (0.12, 0.25, 22.0),
         };
+        self.mistake_cooldown = (self.mistake_cooldown - STEP).max(0.0);
+        self.mistake_time = (self.mistake_time - STEP).max(0.0);
+        let incoming = self.live && self.velocity.y < -18.0 * s;
+        if incoming && !self.defending && self.mistake_cooldown == 0.0 && self.rng.next() % 100 < 8
+        {
+            self.mistake_time = 0.25 + (self.rng.signed() + 1.0) * 0.075;
+            self.mistake_cooldown = 3.0;
+        }
+        self.defending = incoming;
+        if self.mistake_time > 0.0 {
+            self.ai_target = self.paddles[1];
+            return;
+        }
         self.ai_clock -= STEP;
         if self.ai_clock > 0.0 {
             return;
@@ -217,12 +273,12 @@ impl Game {
     fn paddle_velocity(&self, side: usize, target: Point) -> Point {
         let delta = sub(target, self.paddles[side]);
         let speed = if side == 0 {
-            1400.0
+            1000.0
         } else {
             match self.difficulty {
-                Difficulty::Easy => 650.0,
-                Difficulty::Normal => 900.0,
-                Difficulty::Hard => 1200.0,
+                Difficulty::Easy => 450.0,
+                Difficulty::Normal => 600.0,
+                Difficulty::Hard => 800.0,
             }
         } * self.scale();
         let d = length(delta);
@@ -234,7 +290,7 @@ impl Game {
     }
     fn physics(&mut self, pv: [Point; 2]) -> Option<usize> {
         let (l, r, t, b) = self.area();
-        let (pr, mr) = self.radii();
+        let (pr, _) = self.radii();
         let (gl, gr) = self.goal();
         let mut remain = STEP;
         // Advance to the earliest contact, then sweep the remainder with reflected velocity.
@@ -285,43 +341,36 @@ impl Game {
                     plane(crossing, Point::default(), Some(scorer));
                 }
             }
-            for (center, v, radius, is_paddle) in self
-                .paddles
-                .iter()
-                .zip(pv)
-                .map(|(&p, v)| (p, v, mr, true))
-                .chain(
-                    [
-                        Point::new(gl, t),
-                        Point::new(gr, t),
-                        Point::new(gl, b),
-                        Point::new(gr, b),
-                    ]
-                    .into_iter()
-                    .map(|p| (p, Point::default(), 3.0 * self.scale(), false)),
-                )
-            {
-                if let Some(time) = sweep(
-                    sub(self.puck, center),
+            for (i, &v) in pv.iter().enumerate() {
+                if !self.live && i != if self.played.is_multiple_of(2) { 0 } else { 1 } {
+                    continue;
+                }
+                if let Some((time, n)) = sweep_paddle(
+                    sub(self.puck, self.paddles[i]),
                     sub(self.velocity, v),
-                    pr + radius,
+                    26.0 * self.scale(),
+                    pr + 6.0 * self.scale(),
                     hit,
                 ) {
-                    if !self.live
-                        && is_paddle
-                        && ((self.played.is_multiple_of(2) && center == self.paddles[1])
-                            || (!self.played.is_multiple_of(2) && center == self.paddles[0]))
-                    {
-                        continue;
-                    }
-                    let delta = sub(
-                        add(self.puck, mul(self.velocity, time)),
-                        add(center, mul(v, time)),
-                    );
-                    let d = length(delta).max(0.001);
                     hit = time;
-                    normal = mul(delta, 1.0 / d);
+                    normal = n;
                     surface = v;
+                    contact = true;
+                    goal = None;
+                }
+            }
+            for center in [
+                Point::new(gl, t),
+                Point::new(gr, t),
+                Point::new(gl, b),
+                Point::new(gr, b),
+            ] {
+                let delta = sub(self.puck, center);
+                if let Some(time) = sweep(delta, self.velocity, pr + 3.0 * self.scale(), hit) {
+                    let n = add(delta, mul(self.velocity, time));
+                    hit = time;
+                    normal = mul(n, 1.0 / length(n).max(0.001));
+                    surface = Point::default();
                     contact = true;
                     goal = None;
                 }
@@ -340,20 +389,14 @@ impl Game {
             let relative = sub(self.velocity, surface);
             let approach = dot(relative, normal);
             if approach < 0.0 {
-                self.velocity = sub(
-                    self.velocity,
-                    mul(
-                        normal,
-                        (if length(surface) > 0.0 { 2.10 } else { 1.92 }) * approach,
-                    ),
-                );
+                self.velocity = sub(self.velocity, mul(normal, 1.92 * approach));
                 if length(surface) > 0.0 {
                     self.live = true;
                 }
             }
             self.puck = add(self.puck, mul(normal, 0.02));
             let speed = length(self.velocity);
-            let cap = 2200.0 * self.scale();
+            let cap = 1400.0 * self.scale();
             if speed > cap {
                 self.velocity = mul(self.velocity, cap / speed);
             }
@@ -464,20 +507,14 @@ impl Game {
         out
     }
     pub fn objects(&self, icons: &[Arc<Icon>], language: Language) -> Vec<Primitive> {
-        let (pr, mr) = self.radii();
+        let (pr, _) = self.radii();
         let mut out = vec![];
         for (i, p) in self.paddles.iter().enumerate() {
-            out.push(Primitive::Circle {
-                center: *p,
-                radius: mr,
+            out.push(Primitive::Line {
+                from: Point::new(p.x - 26.0 * self.scale(), p.y),
+                to: Point::new(p.x + 26.0 * self.scale(), p.y),
                 color: if i == 0 { 0xff73a9e8 } else { 0xffe78e82 },
-                width: 0.0,
-            });
-            out.push(Primitive::Circle {
-                center: *p,
-                radius: mr * 0.65,
-                color: 0xffd8dce2,
-                width: 2.0,
+                width: 12.0 * self.scale(),
             });
         }
         out.push(Primitive::Circle {
@@ -512,7 +549,7 @@ impl Game {
             ""
         };
         out.push(Primitive::Text {
-            at: Point::new(18.0, 14.0),
+            at: Point::new(64.0, 14.0),
             text: format!(
                 "{}  {}{}",
                 language.format(
@@ -529,7 +566,7 @@ impl Game {
             size: 16.0,
         });
         out.push(Primitive::Text {
-            at: Point::new(18.0, 40.0),
+            at: Point::new(64.0, 40.0),
             text: format!(
                 "{} · {}",
                 language.text(Text::HockeyControls),
@@ -583,6 +620,61 @@ mod tests {
         g.resize(1920.0, 1080.0);
         assert_eq!(g.dimensions(), (1920.0, 1080.0));
         assert_eq!(g.scenery(Language::English).len(), 6); // only two goals, no pitch lines
+    }
+    #[test]
+    fn paddle_has_a_flat_face_and_rounded_ends() {
+        let (_, normal) = sweep_paddle(
+            Point::new(10.0, 40.0),
+            Point::new(0.0, -1000.0),
+            26.0,
+            18.0,
+            0.1,
+        )
+        .unwrap();
+        assert_eq!(normal, Point::new(0.0, 1.0));
+        let (_, corner) = sweep_paddle(
+            Point::new(35.0, 40.0),
+            Point::new(0.0, -1000.0),
+            26.0,
+            18.0,
+            0.1,
+        )
+        .unwrap();
+        assert!(corner.x > 0.0 && corner.y > 0.0);
+        assert!(
+            sweep_paddle(
+                Point::new(46.0, 40.0),
+                Point::new(0.0, -1000.0),
+                26.0,
+                18.0,
+                0.1
+            )
+            .is_none()
+        );
+    }
+    #[test]
+    fn ai_mistakes_are_short_and_have_a_cooldown() {
+        let mut found = false;
+        for seed in 1..200 {
+            let mut g = Game::new(1280.0, 720.0);
+            g.rng = Random::new(seed);
+            g.live = true;
+            g.velocity = Point::new(0.0, -300.0);
+            g.ai();
+            if g.mistake_time > 0.0 {
+                assert!((0.25..=0.4).contains(&g.mistake_time));
+                assert_eq!(g.ai_target, g.paddles[1]);
+                g.mistake_time = 0.0;
+                g.defending = false;
+                g.rng = Random::new(seed);
+                g.ai();
+                assert_eq!(g.mistake_time, 0.0);
+                assert!(g.mistake_cooldown > 2.9);
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
     }
     #[test]
     fn swept_contacts() {
@@ -648,7 +740,7 @@ mod tests {
             a.update(STEP);
             b.update(STEP);
             assert_eq!(a.paddles, b.paddles);
-            assert!(old.distance(a.paddles[1]) <= 900.0 * a.scale() * STEP + 0.01);
+            assert!(old.distance(a.paddles[1]) <= 600.0 * a.scale() * STEP + 0.01);
         }
     }
 }

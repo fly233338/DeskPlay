@@ -39,6 +39,7 @@ pub struct Game {
     rolling: bool,
     time: f32,
     accumulator: f32,
+    feedback: Option<Text>,
 }
 impl Game {
     pub fn new(width: f32, height: f32) -> Self {
@@ -54,6 +55,7 @@ impl Game {
             rolling: false,
             time: 0.0,
             accumulator: 0.0,
+            feedback: None,
         };
         g.rack();
         g
@@ -80,21 +82,119 @@ impl Game {
             5.0,
         )
     }
+    fn pattern(&self) -> (Text, Vec<(f32, f32)>) {
+        let triangle = |wide: f32| {
+            (0..4)
+                .flat_map(move |row| {
+                    (0..=row)
+                        .map(move |col| ((col as f32 - row as f32 * 0.5) * wide, (3 - row) as f32))
+                })
+                .collect()
+        };
+        match self.round.min(9) {
+            0 => (Text::PatternTriangle, triangle(1.0)),
+            1 => (Text::PatternWide, triangle(1.8)),
+            2 => (
+                Text::PatternDiamond,
+                vec![
+                    (0., 0.),
+                    (-1., 1.),
+                    (1., 1.),
+                    (-1.5, 2.),
+                    (-0.5, 2.),
+                    (0.5, 2.),
+                    (1.5, 2.),
+                    (-1., 3.),
+                    (1., 3.),
+                    (0., 4.),
+                ],
+            ),
+            3 => (
+                Text::PatternDiagonal,
+                (0..5)
+                    .flat_map(|i| [-0.6, 0.6].map(move |x| (-2.0 + i as f32 * 0.8 + x, i as f32)))
+                    .collect(),
+            ),
+            4 => (
+                Text::PatternZigzag,
+                (0..5)
+                    .flat_map(|i| {
+                        [-0.6, 0.6]
+                            .map(move |x| (x + if i % 2 == 0 { -1.2 } else { 1.2 }, i as f32))
+                    })
+                    .collect(),
+            ),
+            5 => (
+                Text::PatternV,
+                (0..5)
+                    .flat_map(|i| {
+                        [-1.0, 1.0].map(move |side| (side * (0.55 + i as f32 * 0.5), i as f32))
+                    })
+                    .collect(),
+            ),
+            6 => (
+                Text::PatternColumns,
+                (0..5)
+                    .flat_map(|i| [-1.6, 1.6].map(move |x| (x, i as f32)))
+                    .collect(),
+            ),
+            7 => (
+                Text::PatternSplit,
+                [-1.9, 1.9]
+                    .into_iter()
+                    .flat_map(|x| {
+                        [
+                            (x, 0.),
+                            (x - 0.6, 1.),
+                            (x + 0.6, 1.),
+                            (x - 0.6, 2.),
+                            (x + 0.6, 2.),
+                        ]
+                    })
+                    .collect(),
+            ),
+            8 => (
+                Text::PatternDepth,
+                vec![
+                    (-1., 0.),
+                    (0., 0.),
+                    (1., 0.),
+                    (-1., 1.),
+                    (0., 1.),
+                    (1., 1.),
+                    (-1.5, 3.5),
+                    (-0.5, 3.5),
+                    (0.5, 3.5),
+                    (1.5, 3.5),
+                ],
+            ),
+            _ => (
+                Text::PatternAsymmetric,
+                vec![
+                    (-2.5, 0.),
+                    (-1.5, 0.),
+                    (-2.5, 1.),
+                    (-1.5, 1.),
+                    (1., 2.),
+                    (2., 2.),
+                    (3., 2.),
+                    (1., 3.),
+                    (2., 3.),
+                    (3., 3.),
+                ],
+            ),
+        }
+    }
     fn rack(&mut self) {
         let s = self.scale();
         let (_, _, top, _) = self.lane();
         self.bodies = vec![self.ball()];
-        for row in 0..4 {
-            for col in 0..=row {
-                self.bodies.push(Body::new(
-                    Point::new(
-                        self.width * 0.5 + (col as f32 - row as f32 * 0.5) * 33.0 * s,
-                        top + 150.0 * s - row as f32 * 30.0 * s,
-                    ),
-                    13.0 * s,
-                    1.0,
-                ));
-            }
+        for (x, y) in self.pattern().1 {
+            self.bodies.push(Body::new(
+                Point::new(self.width * 0.5 + x * 36.0 * s, top + (60.0 + y * 36.0) * s),
+                13.0 * s,
+                1.0,
+            ));
         }
         self.saved = self.bodies.clone();
     }
@@ -103,6 +203,7 @@ impl Game {
         {
             return false;
         }
+        self.feedback = None;
         self.drag = Some(p);
         true
     }
@@ -199,6 +300,15 @@ impl Game {
             b.v = Point::default();
             b.spin = 0.0;
         }
+        self.feedback = if self.bodies.iter().skip(1).all(|b| !b.live) {
+            Some(if self.attempt == 0 {
+                Text::Strike
+            } else {
+                Text::Spare
+            })
+        } else {
+            None
+        };
         self.rolling = false;
         self.attempt += 1;
         if self.attempt == 2 || self.bodies.iter().skip(1).all(|b| !b.live) {
@@ -257,7 +367,7 @@ impl Game {
             for i in 0..self.bodies.len() {
                 for j in i + 1..self.bodies.len() {
                     let (a, b) = self.bodies.split_at_mut(j);
-                    Self::collide(&mut a[i], &mut b[0], 32.0 * s);
+                    Self::collide(&mut a[i], &mut b[0], 70.0 * s);
                 }
             }
             if self.time > 0.4
@@ -338,7 +448,7 @@ impl Game {
             });
         }
         out.push(Primitive::Text {
-            at: Point::new(18.0, 18.0),
+            at: Point::new(64.0, 18.0),
             text: if self.round >= 10 {
                 language.format(Text::BowlingFinished, &[&self.score])
             } else {
@@ -350,7 +460,7 @@ impl Game {
             size: 16.0,
         });
         out.push(Primitive::Text {
-            at: Point::new(18.0, 44.0),
+            at: Point::new(64.0, 44.0),
             text: format!(
                 "{} · {}",
                 language.text(Text::BowlingControls),
@@ -358,12 +468,52 @@ impl Game {
             ),
             size: 14.0,
         });
+        out.push(Primitive::Text {
+            at: Point::new(64.0, 72.0),
+            text: format!(
+                "{}{}",
+                language.text(self.pattern().0),
+                self.feedback
+                    .map_or(String::new(), |key| format!(" · {}", language.text(key)))
+            ),
+            size: 15.0,
+        });
         out
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ten_distinct_racks_fit_and_glancing_hits_do_not_topple() {
+        let mut g = Game::new(1280.0, 720.0);
+        let mut patterns = vec![];
+        for round in 0..10 {
+            g.round = round;
+            g.rack();
+            let positions = g.bodies[1..].iter().map(|b| b.p).collect::<Vec<_>>();
+            assert!(!patterns.contains(&positions));
+            patterns.push(positions);
+            assert_eq!(g.bodies.len(), 11);
+            let (l, r, t, b) = g.lane();
+            for (i, pin) in g.bodies.iter().enumerate().skip(1) {
+                assert!(
+                    pin.p.x - pin.r > l
+                        && pin.p.x + pin.r < r
+                        && pin.p.y - pin.r > t
+                        && pin.p.y + pin.r < b
+                );
+                for other in g.bodies.iter().skip(i + 1) {
+                    assert!(pin.p.distance(other.p) > pin.r + other.r);
+                }
+            }
+        }
+        let mut a = Body::new(Point::default(), 19.0, 5.0);
+        let mut b = Body::new(Point::new(30.0, 0.0), 13.0, 1.0);
+        a.v = Point::new(40.0, 400.0);
+        Game::collide(&mut a, &mut b, 70.0);
+        assert!(!b.down);
+    }
     #[test]
     fn ten_strikes_and_spares() {
         for spare in [false, true] {

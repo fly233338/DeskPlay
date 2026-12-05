@@ -2,6 +2,9 @@ use super::table_physics::*;
 use crate::shared::language::{Language, Text};
 use crate::shared::{Icon, Point, Primitive};
 use std::sync::Arc;
+const MAX_SPEED: f32 = 1050.0;
+const MAX_PULL: f32 = 168.0;
+const FRICTION: f32 = 95.0;
 const COLORS: [u32; 8] = [
     0xfff4f4f5, 0xffdf424c, 0xffeccb48, 0xff51a876, 0xff966440, 0xff498bda, 0xffe78bba, 0xff17171d,
 ];
@@ -227,7 +230,7 @@ impl Game {
     fn velocity(&self) -> Point {
         let dx = self.start.x - self.pointer.x;
         let dy = self.start.y - self.pointer.y;
-        let factor = 6.25 * (112.0 / dx.hypot(dy).max(112.0));
+        let factor = (MAX_SPEED / MAX_PULL) * (MAX_PULL / dx.hypot(dy).max(MAX_PULL));
         Point::new(dx * factor, dy * factor)
     }
     pub fn release(&mut self) {
@@ -274,20 +277,33 @@ impl Game {
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
             let pockets = self.pockets();
-            for (i, b) in self.balls.iter_mut().enumerate() {
-                if !b.live {
-                    continue;
+            let fastest = self
+                .balls
+                .iter()
+                .filter(|b| b.live)
+                .map(|b| speed(b.v))
+                .fold(0.0, f32::max);
+            let count = (fastest * STEP / (self.radius * 0.5)).ceil().max(1.0) as usize;
+            let dt = STEP / count as f32;
+            for _ in 0..count {
+                for (i, b) in self.balls.iter_mut().enumerate() {
+                    if !b.live {
+                        continue;
+                    }
+                    travel(b, FRICTION, dt);
+                    if Self::boundary(b, self.area, self.radius, &pockets) == Boundary::Pocket {
+                        b.live = false;
+                        b.v = Point::default();
+                        self.potted.push(i);
+                    }
                 }
-                travel(b, 95.0);
-                if Self::boundary(b, self.area, self.radius, &pockets) == Boundary::Pocket {
-                    b.live = false;
-                    b.v = Point::default();
-                    self.potted.push(i);
-                }
-            }
-            for (a, b) in collide(&mut self.balls, self.radius, 0.96) {
-                if a == 0 && self.first.is_none() {
-                    self.first = Some(Self::value(b));
+                // A second contact pass propagates impulses through a tightly packed rack.
+                for _ in 0..2 {
+                    for (a, b) in collide(&mut self.balls, self.radius, 0.96) {
+                        if a == 0 && self.first.is_none() {
+                            self.first = Some(Self::value(b));
+                        }
+                    }
                 }
             }
             if !moving(&self.balls) {
@@ -435,7 +451,10 @@ impl Game {
             target
         };
         out.push(label(
-            Point::new(self.area.left + self.radius * 2.5, self.area.top + 12.0),
+            Point::new(
+                self.area.left + (self.radius * 2.5).max(64.0),
+                self.area.top + 12.0,
+            ),
             format!(
                 "{}    {}    {}",
                 self.score,
@@ -512,12 +531,13 @@ impl Game {
     }
     fn predict_leg(&self, mut body: Ball, index: usize, limit: f32, skip: Option<usize>) -> Leg {
         let mut distance = 0.0;
-        for _ in 0..1200 {
+        for _ in 0..6000 {
             if speed(body.v) < 0.01 || distance >= limit {
                 break;
             }
             let old = body.p;
-            travel(&mut body, 95.0);
+            let dt = STEP / ((speed(body.v) * STEP / (self.radius * 0.5)).ceil().max(1.0));
+            travel(&mut body, FRICTION, dt);
             let step = old.distance(body.p);
             if distance + step > limit && step > 0.0 {
                 let f = (limit - distance) / step;
@@ -567,8 +587,10 @@ impl Game {
     fn preview(&self, out: &mut Vec<Primitive>) {
         let mut cue = self.balls[0].clone();
         cue.v = self.velocity();
-        let limit =
-            (self.area.width().hypot(self.area.height()) * 0.85).min(1800.0) * speed(cue.v) / 700.0;
+        let stopping_distance = |v: Point| speed(v).powi(2) / (2.0 * FRICTION);
+        let limit = (self.area.width().hypot(self.area.height()) * 0.85)
+            .min(1800.0)
+            .min(stopping_distance(cue.v));
         let branch_limit = (self.area.width() * 0.30).min(400.0);
         let first = self.predict_leg(cue.clone(), 0, limit, None);
         dashed(out, cue.p, first.end.p);
@@ -577,7 +599,7 @@ impl Game {
             let next = self.predict_leg(
                 first.end.clone(),
                 0,
-                branch_limit * speed(first.end.v) / 700.0,
+                branch_limit.min(stopping_distance(first.end.v)),
                 first.other.as_ref().map(|(i, _)| *i),
             );
             dashed(out, start, next.end.p);
@@ -585,7 +607,7 @@ impl Game {
                 let end = self.predict_leg(
                     ball.clone(),
                     index,
-                    branch_limit * speed(ball.v) / 700.0,
+                    branch_limit.min(stopping_distance(ball.v)),
                     Some(0),
                 );
                 dashed(out, ball.p, end.end.p);
@@ -727,7 +749,7 @@ mod tests {
             ball.v.y = -200.0;
             let mut result = Boundary::Clear;
             for _ in 0..100 {
-                travel(&mut ball, 95.0);
+                travel(&mut ball, FRICTION, STEP);
                 result = Game::boundary(&mut ball, g.area, g.radius, &g.pockets());
                 if result != Boundary::Clear {
                     break;
@@ -761,6 +783,39 @@ mod tests {
         assert_eq!(g.score, 3);
     }
     #[test]
+    fn strong_break_opens_the_red_rack() {
+        let spread = |pull: f32| {
+            let mut g = Game::new(1280.0, 720.0);
+            let before = g.balls.clone();
+            let cue = Point::new(200.0, 360.0);
+            assert!(g.place_icon(0, cue));
+            g.begin(cue);
+            g.aim(Point::new(cue.x - pull, cue.y));
+            g.release();
+            for _ in 0..360 {
+                g.update(STEP);
+            }
+            let displaced = (1..16)
+                .filter(|&i| {
+                    !g.balls[i].live || g.balls[i].p.distance(before[i].p) > g.radius * 2.0
+                })
+                .count();
+            let distance = (1..16)
+                .map(|i| g.balls[i].p.distance(before[i].p))
+                .sum::<f32>();
+            (displaced, distance)
+        };
+        let gentle = spread(112.0);
+        let strong = spread(MAX_PULL);
+        assert!(strong.0 >= 8, "Only {} reds dispersed", strong.0);
+        assert!(
+            strong.1 > gentle.1 * 1.15,
+            "Strong {} vs old {}",
+            strong.1,
+            gentle.1
+        );
+    }
+    #[test]
     fn guide_scales_with_power_and_matches_first_impact() {
         let mut g = Game::new(1280.0, 720.0);
         for b in &mut g.balls {
@@ -772,13 +827,13 @@ mod tests {
         g.aim(Point::new(190.0, 300.0));
         let mut short = vec![];
         g.preview(&mut short);
-        g.aim(Point::new(88.0, 300.0));
+        g.aim(Point::new(200.0 - MAX_PULL, 300.0));
         let mut long = vec![];
         g.preview(&mut long);
         assert!(long.len() > short.len());
         let mut body = g.balls[0].clone();
         body.v = g.velocity();
-        assert!((speed(body.v) - 700.0).abs() < 0.01);
+        assert!((speed(body.v) - MAX_SPEED).abs() < 0.01);
         let hit = g.predict_leg(body, 0, 320.0, None);
         assert_eq!(hit.other.as_ref().unwrap().0, 1);
         g.release();
@@ -837,7 +892,7 @@ mod tests {
             endpoint(&medium) > 850.0,
             "guide should reach the far ball and show its path"
         );
-        g.aim(Point::new(88.0, 300.0));
+        g.aim(Point::new(200.0 - MAX_PULL, 300.0));
         let mut high = vec![];
         g.preview(&mut high);
         assert!(endpoint(&high) > endpoint(&medium) + 100.0);
@@ -856,16 +911,22 @@ mod tests {
         assert_eq!(g.score, 8);
         assert_eq!(g.target, target);
         for (at, delta) in [
-            (Point::new(g.radius, 300.0), Point::new(-112.0, 0.0)),
-            (Point::new(1280.0 - g.radius, 300.0), Point::new(112.0, 0.0)),
-            (Point::new(500.0, g.radius), Point::new(0.0, -112.0)),
-            (Point::new(500.0, 720.0 - g.radius), Point::new(0.0, 112.0)),
+            (Point::new(g.radius, 300.0), Point::new(-MAX_PULL, 0.0)),
+            (
+                Point::new(1280.0 - g.radius, 300.0),
+                Point::new(MAX_PULL, 0.0),
+            ),
+            (Point::new(500.0, g.radius), Point::new(0.0, -MAX_PULL)),
+            (
+                Point::new(500.0, 720.0 - g.radius),
+                Point::new(0.0, MAX_PULL),
+            ),
         ] {
             g.cancel();
             assert!(g.place_icon(0, at));
             assert!(g.begin(at));
             g.aim(Point::new(at.x + delta.x, at.y + delta.y));
-            assert!((speed(g.velocity()) - 700.0).abs() < 0.01);
+            assert!((speed(g.velocity()) - MAX_SPEED).abs() < 0.01);
         }
     }
 }

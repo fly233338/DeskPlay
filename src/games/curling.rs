@@ -275,7 +275,7 @@ impl Game {
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
             for b in &mut self.balls {
-                travel(b, FRICTION);
+                travel(b, FRICTION, STEP);
                 cushion(b, self.area, self.radius);
             }
             collide(&mut self.balls, self.radius, 0.9);
@@ -294,7 +294,7 @@ impl Game {
     }
     pub fn scenery(&self, language: Language) -> Vec<Primitive> {
         let mut out = vec![label(
-            Point::new(16.0, 16.0),
+            Point::new(64.0, 16.0),
             language.text(Text::CurlingControls).into(),
         )];
         for (scale, color) in [
