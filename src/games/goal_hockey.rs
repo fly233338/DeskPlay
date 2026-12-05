@@ -139,10 +139,13 @@ impl Game {
     fn radii(&self) -> (f32, f32) {
         (12.0 * self.scale(), 32.0 * self.scale())
     }
+    fn post_radius(&self) -> f32 {
+        12.0 * self.scale()
+    }
     fn goal(&self) -> (f32, f32) {
         (
-            self.width * 0.5 - 68.0 * self.scale(),
-            self.width * 0.5 + 68.0 * self.scale(),
+            self.width * 0.5 - 65.0 * self.scale() - self.post_radius(),
+            self.width * 0.5 + 65.0 * self.scale() + self.post_radius(),
         )
     }
     fn serve(&mut self) {
@@ -344,7 +347,8 @@ impl Game {
                 }
                 let crossing = (edge - ny * pr - self.puck.y) / self.velocity.y;
                 let cross_x = self.puck.x + self.velocity.x * crossing;
-                if cross_x > gl && cross_x < gr {
+                if cross_x > gl + self.post_radius() + pr && cross_x < gr - self.post_radius() - pr
+                {
                     plane(crossing, Point::default(), Some(scorer));
                 }
             }
@@ -373,7 +377,7 @@ impl Game {
                 Point::new(gr, b),
             ] {
                 let delta = sub(self.puck, center);
-                if let Some(time) = sweep(delta, self.velocity, pr + 3.0 * self.scale(), hit) {
+                if let Some(time) = sweep(delta, self.velocity, pr + self.post_radius(), hit) {
                     let n = add(delta, mul(self.velocity, time));
                     hit = time;
                     normal = mul(n, 1.0 / length(n).max(0.001));
@@ -488,27 +492,28 @@ impl Game {
             }
         }
     }
-    pub fn scenery(&self, language: Language) -> Vec<Primitive> {
+    pub fn scenery(&self, icons: &[Arc<Icon>], language: Language) -> Vec<Primitive> {
         let (_, _, t, b) = self.area();
         let (gl, gr) = self.goal();
         let mut out = vec![];
-        // Goals are gameplay objects. The pitch has no border, fill or center line.
-        for y in [t, b] {
+        let radius = self.post_radius();
+        for (side, y) in [t, b].into_iter().enumerate() {
             for x in [gl, gr] {
-                out.push(Primitive::Circle {
-                    center: Point::new(x, y),
-                    radius: 3.0 * self.scale(),
-                    color: 0xffd4d9df,
-                    width: 0.0,
-                });
+                if let Some(image) = icons.get((side + 1) % icons.len().max(1)) {
+                    out.push(Primitive::Image {
+                        at: Point::new(x - radius, y - radius),
+                        size: Point::new(radius * 2.0, radius * 2.0),
+                        image: image.clone(),
+                    });
+                } else {
+                    out.push(Primitive::Circle {
+                        center: Point::new(x, y),
+                        radius,
+                        color: 0xffd4d9df,
+                        width: 0.0,
+                    });
+                }
             }
-            let back = y + if y == t { -18.0 } else { 18.0 } * self.scale();
-            out.push(Primitive::Line {
-                from: Point::new(gl, back),
-                to: Point::new(gr, back),
-                color: 0xffaab3bd,
-                width: 2.0,
-            });
         }
         self.orient(&mut out);
         out.extend(self.hud(language));
@@ -531,18 +536,38 @@ impl Game {
     pub fn sprite_shapes(&self, icons: &[Arc<Icon>]) -> [Vec<Primitive>; 3] {
         let s = self.scale();
         let pr = self.radii().0;
-        let paddle = |color| {
-            vec![Primitive::Line {
+        let paddle = |side: usize, color| {
+            let mut shape = vec![Primitive::Line {
                 from: Point::new(0.0, -26.0 * s),
                 to: Point::new(0.0, 26.0 * s),
-                color,
+                color: if icons.is_empty() { color } else { 0x01000000 },
                 width: 12.0 * s,
-            }]
+            }];
+            if let Some(image) = icons.get((side + 1) % icons.len().max(1)) {
+                for i in 0..5 {
+                    shape.push(Primitive::Image {
+                        at: Point::new(-6.0 * s, (-32.0 + i as f32 * 13.0) * s),
+                        size: Point::new(12.0 * s, 12.0 * s),
+                        image: image.clone(),
+                    });
+                }
+                shape.push(Primitive::Line {
+                    from: Point::new(0.0, -26.0 * s),
+                    to: Point::new(0.0, 26.0 * s),
+                    color,
+                    width: s,
+                });
+            }
+            shape
         };
         let mut puck = vec![Primitive::Circle {
             center: Point::default(),
             radius: pr,
-            color: 0xffe4e6e9,
+            color: if icons.is_empty() {
+                0xffe4e6e9
+            } else {
+                0x01000000
+            },
             width: 0.0,
         }];
         if let Some(image) = icons.first() {
@@ -552,7 +577,7 @@ impl Game {
                 image: image.clone(),
             });
         }
-        [paddle(0xff73a9e8), paddle(0xffe78e82), puck]
+        [paddle(0, 0xff73a9e8), paddle(1, 0xffe78e82), puck]
     }
     #[cfg(test)]
     pub fn objects(&self, icons: &[Arc<Icon>], _language: Language) -> Vec<Primitive> {
@@ -629,6 +654,62 @@ impl Game {
 mod tests {
     use super::*;
     #[test]
+    fn icon_posts_and_paddles_match_geometry_and_clear_goals_score() {
+        let mut g = Game::new(1280.0, 720.0);
+        let icons = vec![Arc::new(Icon {
+            width: 1,
+            height: 1,
+            pixels: vec![0xffffffff],
+        })];
+        let images: Vec<_> = g
+            .scenery(&icons, Language::English)
+            .into_iter()
+            .filter_map(|p| {
+                if let Primitive::Image { at, size, .. } = p {
+                    assert_eq!(
+                        size,
+                        Point::new(g.post_radius() * 2.0, g.post_radius() * 2.0)
+                    );
+                    Some(g.screen_to_field(Point::new(at.x + size.x / 2.0, at.y + size.y / 2.0)))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let (gl, gr) = g.goal();
+        let (_, _, t, b) = g.area();
+        assert_eq!(images.len(), 4);
+        for (actual, expected) in images.iter().zip([
+            Point::new(gl, t),
+            Point::new(gr, t),
+            Point::new(gl, b),
+            Point::new(gr, b),
+        ]) {
+            assert!(actual.distance(expected) < 0.001);
+        }
+        for shape in g.sprite_shapes(&icons).iter().take(2) {
+            let mut count = 0;
+            for p in shape {
+                if let Primitive::Image { at, size, .. } = p {
+                    count += 1;
+                    assert!(at.x >= -6.0 * g.scale() && at.x + size.x <= 6.0 * g.scale() + 0.001);
+                    assert!(at.y >= -32.0 * g.scale() && at.y + size.y <= 32.0 * g.scale() + 0.001);
+                }
+            }
+            assert_eq!(count, 5);
+        }
+        assert!(g.sprite_shapes(&[]).iter().all(|s| !s.is_empty()));
+        for x in [
+            gl + g.post_radius() + g.radii().0 + 1.0,
+            gr - g.post_radius() - g.radii().0 - 1.0,
+        ] {
+            g.puck = Point::new(x, t + 30.0);
+            g.velocity = Point::new(0.0, -10000.0);
+            g.live = true;
+            assert_eq!(g.physics([Point::default(); 2]), Some(0));
+        }
+    }
+    #[test]
     fn ai_serves_and_fast_puck_hits_paddle_and_post() {
         let mut g = Game::new(1280.0, 720.0);
         g.played = 1;
@@ -668,11 +749,11 @@ mod tests {
         g.resize(1920.0, 1080.0);
         assert_eq!(g.dimensions(), (1920.0, 1080.0));
         assert_eq!(
-            g.scenery(Language::English)
+            g.scenery(&[], Language::English)
                 .iter()
                 .filter(|p| !matches!(p, Primitive::Text { .. }))
                 .count(),
-            6
+            4
         ); // only two goals, no pitch lines
     }
     #[test]

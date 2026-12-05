@@ -54,7 +54,6 @@ impl Shortcut {
 pub struct Settings {
     pub language: LanguageChoice,
     pub shortcut: Shortcut,
-    pub basketball: bool,
     pub trajectory: bool,
     pub snooker_trajectory: bool,
     pub snooker_penalty: bool,
@@ -69,7 +68,6 @@ impl Default for Settings {
                 modifiers: 3,
                 key: b'Z' as u32,
             },
-            basketball: false,
             trajectory: true,
             snooker_trajectory: true,
             snooker_penalty: false,
@@ -81,14 +79,9 @@ impl Default for Settings {
 impl Settings {
     pub fn encode(self) -> String {
         format!(
-            "modifiers={}\nkey={}\nsource={}\ntrajectory={}\nsnooker_trajectory={}\nsnooker_penalty={}\ncurling_low={}\nhockey_difficulty={}\nlanguage={}\n",
+            "modifiers={}\nkey={}\ntrajectory={}\nsnooker_trajectory={}\nsnooker_penalty={}\ncurling_low={}\nhockey_difficulty={}\nlanguage={}\n",
             self.shortcut.modifiers,
             self.shortcut.key,
-            if self.basketball {
-                "basketball"
-            } else {
-                "desktop"
-            },
             self.trajectory,
             self.snooker_trajectory,
             self.snooker_penalty,
@@ -105,13 +98,6 @@ impl Settings {
                 "language" => value.language = LanguageChoice::parse(field.trim())?,
                 "modifiers" => value.shortcut.modifiers = field.trim().parse().ok()?,
                 "key" => value.shortcut.key = field.trim().parse().ok()?,
-                "source" => {
-                    value.basketball = match field.trim() {
-                        "basketball" => true,
-                        "desktop" => false,
-                        _ => return None,
-                    }
-                }
                 "trajectory" => value.trajectory = field.trim().parse().ok()?,
                 "snooker_trajectory" => value.snooker_trajectory = field.trim().parse().ok()?,
                 "snooker_penalty" => value.snooker_penalty = field.trim().parse().ok()?,
@@ -124,7 +110,8 @@ impl Settings {
                         _ => return None,
                     }
                 }
-                _ => return None,
+                // Removed or future fields must not discard unrelated preferences.
+                _ => {}
             }
         }
         value.shortcut.valid().then_some(value)
@@ -133,7 +120,6 @@ impl Settings {
 
 #[derive(Clone, Copy, Debug)]
 pub enum SettingOption {
-    BasketballObject,
     BasketballAim,
     SnookerAim,
     SnookerPenalty,
@@ -143,7 +129,6 @@ pub enum SettingOption {
 impl SettingOption {
     pub fn label(self, language: Language) -> &'static str {
         language.text(match self {
-            Self::BasketballObject => Text::Object,
             Self::BasketballAim | Self::SnookerAim => Text::Aim,
             Self::SnookerPenalty => Text::Penalty,
             Self::CurlingSensitivity => Text::Sensitivity,
@@ -152,7 +137,6 @@ impl SettingOption {
     }
     fn field(self, settings: &mut Settings) -> Option<&mut bool> {
         Some(match self {
-            Self::BasketballObject => &mut settings.basketball,
             Self::BasketballAim => &mut settings.trajectory,
             Self::SnookerAim => &mut settings.snooker_trajectory,
             Self::SnookerPenalty => &mut settings.snooker_penalty,
@@ -170,13 +154,6 @@ impl SettingOption {
         }
         let enabled = *self.field(&mut settings).unwrap();
         language.text(match self {
-            Self::BasketballObject => {
-                if enabled {
-                    Text::BasketballObject
-                } else {
-                    Text::DesktopIcons
-                }
-            }
             Self::CurlingSensitivity => {
                 if enabled {
                     Text::Low
@@ -228,19 +205,14 @@ mod tests {
     #[test]
     fn settings_roundtrip_and_validation() {
         let settings = Settings {
-            basketball: true,
             trajectory: false,
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&settings.encode()), Some(settings));
         assert_eq!(Settings::default().shortcut.label(), "Ctrl+Alt+Z");
-        for text in [
-            "modifiers=0",
-            "key=27",
-            "source=unknown",
-            "trajectory=maybe",
-            "broken",
-        ] {
+        let with_unknown = format!("{}unused_setting=value\n", settings.encode());
+        assert_eq!(Settings::parse(&with_unknown), Some(settings));
+        for text in ["modifiers=0", "key=27", "trajectory=maybe", "broken"] {
             assert!(Settings::parse(text).is_none());
         }
     }
@@ -279,7 +251,6 @@ mod tests {
         assert!(Settings::parse("language=unknown").is_none());
         let mut settings = Settings {
             language: LanguageChoice::Chinese,
-            basketball: true,
             ..Settings::default()
         };
         SettingsPage {
@@ -288,15 +259,13 @@ mod tests {
         }
         .reset(&mut settings);
         assert_eq!(settings.language, LanguageChoice::System);
-        assert!(settings.basketball);
+        assert!(settings.trajectory);
     }
     #[test]
     fn existing_values_and_scoped_defaults() {
-        let mut settings =
-            Settings::parse("modifiers=3\nkey=88\nsource=basketball\ntrajectory=false\n").unwrap();
+        let mut settings = Settings::parse("modifiers=3\nkey=88\ntrajectory=false\n").unwrap();
         assert!(
-            settings.basketball
-                && !settings.trajectory
+            !settings.trajectory
                 && settings.curling_low
                 && settings.snooker_trajectory
                 && !settings.snooker_penalty
@@ -309,7 +278,7 @@ mod tests {
         SettingOption::SnookerPenalty.toggle(&mut settings);
         settings.curling_low = false;
         page.reset(&mut settings);
-        assert!(settings.basketball && !settings.trajectory && !settings.curling_low);
+        assert!(!settings.trajectory && !settings.curling_low);
         assert!(settings.snooker_trajectory && !settings.snooker_penalty);
         assert_eq!(settings.shortcut, Settings::default().shortcut);
         assert_eq!(Settings::parse(&settings.encode()), Some(settings));

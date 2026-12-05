@@ -6,10 +6,10 @@ See [desktop controls](../desktop_controls.md) for the tray, settings and curren
 
 - Play or the configurable Ctrl+Alt+Z shortcut shows the desktop and enters the game. Drag backward from the current icon to throw;
   right-click cancels aiming, Esc hides, and R clears the score and starts a new ball.
-- A fixed hoop sits on the left at 42% of work-area height. A transparent realistic sprite replaces
-  the geometry drawing; hidden board/rim colliders are aligned to the sprite anchors. Rim-center
-  spacing is 96 DIP and the ball diameter stays 48 DIP. The net is visual only. Desktop items
-  never participate in collisions.
+- A fixed hoop sits on the left at 42% of work-area height. Two 32 DIP desktop icons
+  represent its colliders, with 120 DIP center spacing and an 88 DIP clear opening.
+  The ball diameter stays 48 DIP. A thin backboard line shows the board collider; no net is drawn.
+  Real desktop items never participate in collisions.
 - Gravity, drag gain and maximum speed retain the prototype values: 800 DIP/s², 5 and
   900 DIP/s. Simulation uses 120 Hz steps and subdivides fast displacements to avoid tunneling.
 - Left/right/bottom boundaries rebound with damping; the ground reduces horizontal speed.
@@ -27,7 +27,7 @@ See [desktop controls](../desktop_controls.md) for the tray, settings and curren
 ## Ownership and rendering
 
 The game owns physics, hoop geometry, origins and score. The application owns activation,
-icon selection and refresh coordination. A basketball-specific application session owns its decoded artwork, trajectory buffer and sprite/scene caches, releasing them when the game is replaced. The Windows platform consumes only shared points,
+icon selection and refresh coordination. A basketball-specific application session owns its trajectory buffer and sprite/scene caches, releasing them when the game is replaced. The Windows platform consumes only shared points,
 images, dots and text, without importing game types.
 
 The transparent, click-through scenery window is updated only for geometry/score/feedback changes.
@@ -48,7 +48,7 @@ The old shortcut-only filter rejected the eight current desktop view items. A se
 verified visually: IShellItemImageFactory returned identical generic paper images, even though
 calls succeeded. For local items, SHGetFileInfo now supplies the actual Shell icon; HICON lifetime
 and alpha/mask conversion are owned explicitly. Desktop item images are fitted proportionally
-with no orange backing. The built-in fallback is the embedded realistic basketball PNG; a setting also allows using it exclusively.
+with no orange backing. If no icons are available, simple circles keep the ball and hoop visible. There is no separate basketball-image setting.
 
 Slow/network/cloud/reparse items remain memory/cache-only. A local .lnk is eligible for extraction
 only if its stored target and optional icon path identify ordinary local files; no Resolve call is
@@ -91,4 +91,4 @@ Offline previews are under target/ and are not shipped or committed.
 
 ## Manual placement
 
-The waiting ball participates in shared virtual-icon placement: double-click, hold the second press and drag, then release. The new location becomes this ball's throw origin without clearing score or launching a shot. The ball stays inside the work area and outside the rim/backboard colliders. An interrupted drag returns to its original location. Flight disables placement; normal completed shots still choose the next random origin. Hoop artwork and real desktop item positions are unchanged.
+The waiting ball participates in shared virtual-icon placement: double-click, hold the second press and drag, then release. The new location becomes this ball's throw origin without clearing score or launching a shot. The ball stays inside the work area and outside the rim/backboard colliders. An interrupted drag returns to its original location. Flight disables placement; normal completed shots still choose the next random origin. The hoop and real desktop item positions are unchanged.

@@ -298,23 +298,17 @@ impl Game {
             language.text(Text::CurlingControls).into(),
         )];
         for (scale, color) in [
-            (1.0, 0xff668eb7),
-            (2.0 / 3.0, 0xffe0e2e5),
-            (1.0 / 3.0, 0xffc96d77),
+            (1.0, 0x88364c62),
+            (2.0 / 3.0, 0x8877797a),
+            (1.0 / 3.0, 0x886b3a40),
         ] {
             out.push(Primitive::Circle {
                 center: self.house,
                 radius: self.house_radius * scale,
                 color,
-                width: 1.5,
+                width: 1.0,
             });
         }
-        out.push(Primitive::Circle {
-            center: self.house,
-            radius: 3.0,
-            color: 0xffe0e2e5,
-            width: 0.0,
-        });
         let text = if self.thrown == 4 && !self.flying {
             language.format(Text::CurlingFinished, &[&self.score])
         } else if self.flying {
@@ -333,18 +327,26 @@ impl Game {
     }
     pub fn objects(&self, icons: &[Arc<Icon>], _language: Language) -> Vec<Primitive> {
         let mut out = vec![];
+        if let Some(image) = icons.first() {
+            out.push(Primitive::Image {
+                at: Point::new(self.house.x - self.radius, self.house.y - self.radius),
+                size: Point::new(self.radius * 2.0, self.radius * 2.0),
+                image: image.clone(),
+            });
+        } else {
+            out.push(Primitive::Circle {
+                center: self.house,
+                radius: self.radius,
+                color: 0xffaab3bd,
+                width: 0.0,
+            });
+        }
         for (i, b) in self.balls.iter().enumerate() {
             if b.live {
-                out.push(Primitive::Circle {
-                    center: b.p,
-                    radius: self.radius,
-                    color: 0xff626873,
-                    width: 0.0,
-                });
                 sprite(
                     &mut out,
                     b.p,
-                    self.radius * 0.85,
+                    self.radius,
                     if icons.is_empty() {
                         None
                     } else {
@@ -369,7 +371,7 @@ impl Game {
                 } else {
                     0xff8f949b
                 },
-                width: 1.5,
+                width: 1.0,
             });
         }
         out

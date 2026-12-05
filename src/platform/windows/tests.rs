@@ -244,7 +244,6 @@ fn native_lifecycle_and_measurements() {
             modifiers: 7,
             key: 134,
         },
-        basketball: true,
         trajectory: false,
         ..Settings::default()
     };
@@ -571,7 +570,7 @@ fn new_games_render_and_input_measurements() {
         let scene = match game {
             0 => blocks.scenery(Language::English),
             1 => bowling.scenery(Language::English),
-            _ => hockey.scenery(Language::English),
+            _ => hockey.scenery(&icons, Language::English),
         };
         platform.set_scene(&scene).unwrap();
         let started = Instant::now();
@@ -891,7 +890,7 @@ fn hockey_render_cost() {
     })];
     let groups = game.sprite_shapes(&icons);
     let initial = game.sprite_positions();
-    let scene = game.scenery(Language::English);
+    let scene = game.scenery(&icons, Language::English);
     let positions = |i: usize| {
         let mut p = initial;
         let t = i as f32 / 120.0;

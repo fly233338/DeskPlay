@@ -45,7 +45,7 @@ impl Selection {
         match self {
             Self::Basketball => SettingsPage {
                 title: "Basketball",
-                options: &[BasketballObject, BasketballAim],
+                options: &[BasketballAim],
             },
             Self::Snooker => SettingsPage {
                 title: "Snooker",
@@ -864,13 +864,13 @@ mod tests {
             for selected in Selection::ALL {
                 let game = Game::new(*selected, 1280.0, 720.0);
                 let (mut scene, objects) = match game {
-                    Game::Basketball(g) => (g.game.scenery(), vec![]),
+                    Game::Basketball(g) => (g.game.icon_scenery(&[]), vec![]),
                     Game::Snooker(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::Curling(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::Blocks(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::Bowling(g) => (g.scenery(language), g.objects(&[], language)),
                     Game::GoalHockey(g) => {
-                        (g.game.scenery(language), g.game.objects(&[], language))
+                        (g.game.scenery(&[], language), g.game.objects(&[], language))
                     }
                 };
                 scene.extend(objects);

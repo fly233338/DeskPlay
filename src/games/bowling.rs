@@ -404,34 +404,32 @@ impl Game {
             out.push(Primitive::Circle {
                 center: b.p,
                 radius: b.r,
-                color: if i == 0 { 0xff779fe5 } else { 0x01000000 },
+                color: 0x01000000,
                 width: 0.0,
             });
-            if i > 0 {
-                if let Some(image) = icons.get((i - 1) % icons.len().max(1)) {
-                    out.push(Primitive::Sprite {
-                        center: b.p,
-                        size: Point::new(b.r * 2.0, if b.down { b.r * 1.2 } else { b.r * 2.0 }),
-                        angle: b.angle,
-                        opacity: 1.0,
-                        image: image.clone(),
-                    });
-                } else {
-                    out.push(Primitive::Circle {
-                        center: b.p,
-                        radius: b.r * 0.85,
-                        color: if b.down { 0xffe8ae79 } else { 0xffe3e5e9 },
-                        width: 0.0,
-                    });
-                }
-                if b.down {
-                    out.push(Primitive::Line {
-                        from: Point::new(b.p.x - b.r * b.angle.cos(), b.p.y - b.r * b.angle.sin()),
-                        to: Point::new(b.p.x + b.r * b.angle.cos(), b.p.y + b.r * b.angle.sin()),
-                        color: 0xffe8ae79,
-                        width: 2.0,
-                    });
-                }
+            if let Some(image) = icons.get(i % icons.len().max(1)) {
+                out.push(Primitive::Sprite {
+                    center: b.p,
+                    size: Point::new(b.r * 2.0, if b.down { b.r * 1.2 } else { b.r * 2.0 }),
+                    angle: b.angle,
+                    opacity: 1.0,
+                    image: image.clone(),
+                });
+            } else {
+                out.push(Primitive::Circle {
+                    center: b.p,
+                    radius: b.r,
+                    color: if b.down { 0xffe8ae79 } else { 0xffe3e5e9 },
+                    width: 0.0,
+                });
+            }
+            if b.down {
+                out.push(Primitive::Line {
+                    from: Point::new(b.p.x - b.r * b.angle.cos(), b.p.y - b.r * b.angle.sin()),
+                    to: Point::new(b.p.x + b.r * b.angle.cos(), b.p.y + b.r * b.angle.sin()),
+                    color: 0xffe8ae79,
+                    width: 2.0,
+                });
             }
         }
         if let Some(p) = self.drag {

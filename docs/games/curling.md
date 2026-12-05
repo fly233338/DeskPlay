@@ -1,5 +1,7 @@
 # Curling
 
+Stones use desktop icons at their collision diameter without a solid circular base. A fixed desktop icon marks the house center without participating in collisions; thin translucent rings retain the scoring boundaries.
+
 Single-player four-stone challenge across the selected monitor's work area: launch on the left, house on the right. The invisible boundaries exclude the taskbar. Only the stones, fine house rings, short control hint, stone-count/score label and small sweeping cue are drawn. No lane outline, aiming line or power bar is shown.
 
 Hold the waiting stone, swipe right and release. Recent pointer motion controls direction and speed. Sensitivity defaults to Low (gain 0.30); Normal uses 0.50. The initial speed cap is 85% of the work-area-derived reference speed, leaving more control and room for sweeping to accelerate the stone. Leftward or nearly stationary releases do not consume a stone.

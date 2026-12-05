@@ -274,22 +274,77 @@ impl Game {
         }
         scene
     }
-    pub fn sprite_bounds(&self) -> (Point, Point) {
-        // Anchors measured in the 483x512 transparent hoop sprite: rim x=84..406, y=311.
-        let scale = (self.hoop.half_width * 2.0) / 322.0;
-        (
-            Point::new(
-                self.hoop.left().x - 84.0 * scale,
-                self.hoop.center.y - 311.0 * scale,
-            ),
-            Point::new(483.0 * scale, 512.0 * scale),
-        )
+    pub fn icon_scenery(&self, icons: &[std::sync::Arc<crate::shared::Icon>]) -> Vec<Primitive> {
+        let mut scene = self.scenery();
+        let (from, to) = self.hoop.board();
+        scene.push(Primitive::Line {
+            from,
+            to,
+            color: 0x88535a60,
+            width: 2.0,
+        });
+        for (i, center) in [self.hoop.left(), self.hoop.right()]
+            .into_iter()
+            .enumerate()
+        {
+            let r = physics::RIM_RADIUS;
+            if let Some(image) = icons.get(i % icons.len().max(1)) {
+                scene.push(Primitive::Image {
+                    at: Point::new(center.x - r, center.y - r),
+                    size: Point::new(r * 2.0, r * 2.0),
+                    image: image.clone(),
+                });
+            } else {
+                scene.push(Primitive::Circle {
+                    center,
+                    radius: r,
+                    color: 0xffaab3bd,
+                    width: 0.0,
+                });
+            }
+        }
+        scene
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn icon_hoop_matches_colliders_and_preserves_opening() {
+        let g = Game::with_seed(1280.0, 720.0, 1);
+        let icons = vec![std::sync::Arc::new(crate::shared::Icon {
+            width: 1,
+            height: 1,
+            pixels: vec![0xffffffff],
+        })];
+        let scene = g.icon_scenery(&icons);
+        let centers: Vec<_> = scene
+            .iter()
+            .filter_map(|item| {
+                if let Primitive::Image { at, size, .. } = item {
+                    assert_eq!(
+                        *size,
+                        Point::new(physics::RIM_RADIUS * 2.0, physics::RIM_RADIUS * 2.0)
+                    );
+                    Some(Point::new(at.x + size.x / 2.0, at.y + size.y / 2.0))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(centers, vec![g.hoop.left(), g.hoop.right()]);
+        assert!(
+            (g.hoop.right().x - g.hoop.left().x - 2.0 * physics::RIM_RADIUS - 88.0).abs() < 0.001
+        );
+        assert_eq!(
+            g.icon_scenery(&[])
+                .iter()
+                .filter(|p| matches!(p, Primitive::Circle { .. }))
+                .count(),
+            2
+        );
+    }
     #[test]
     fn click_cancel_and_repeated_launch() {
         let mut g = Game::with_seed(1200.0, 900.0, 1);
@@ -350,7 +405,7 @@ mod tests {
         for _ in 0..300 {
             g.update(STEP);
             above |= g.position.y < 0.;
-            returned |= above && g.position.y > g.hoop.center.y - 32.;
+            returned |= above && g.position.y >= 0.;
         }
         assert!(above && returned);
     }

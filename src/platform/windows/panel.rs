@@ -659,7 +659,7 @@ fn export_panel_preview() {
                 None,
                 Some(SettingsPage {
                     title: "Basketball",
-                    options: &[BasketballObject, BasketballAim],
+                    options: &[BasketballAim],
                 }),
                 Some(SettingsPage {
                     title: "Stack",

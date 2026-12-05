@@ -11,6 +11,8 @@
 
 ## Product Principles
 
+- 图标优先：游戏实体优先使用桌面图标，辅助图形保持最少，并使视觉尺寸与碰撞、得分范围一致。
+
 - **Preserve the native desktop experience**: Treat the desktop itself as the playground. Preserve the wallpaper and familiar desktop appearance; prefer a minimal, independent overlay over a separate game window or a replacement desktop.
 - **Keep it lightweight**: Minimize binary size, memory and CPU usage, startup time, and dependencies. Prefer event-driven rendering; update continuously only during active interaction or animation. Stop unnecessary processing when idle and release game-specific resources when leaving a game.
 - **Keep interaction immediate**: Make games easy to enter, play, and exit, with intuitive controls and responsive feedback. Provide a consistent `Esc` action that promptly returns control to the desktop. Avoid unnecessary menus, setup steps, and complex rules.

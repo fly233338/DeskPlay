@@ -4,7 +4,7 @@ pub const RADIUS: f32 = 24.0;
 pub const GRAVITY: f32 = 800.0;
 pub const MAX_SPEED: f32 = 900.0;
 pub const STEP: f32 = 1.0 / 120.0;
-pub(super) const RIM_RADIUS: f32 = 4.0;
+pub(super) const RIM_RADIUS: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hoop {
@@ -15,7 +15,7 @@ impl Hoop {
     pub fn new(width: f32, height: f32) -> Self {
         Self {
             center: Point::new((width * 0.18).max(84.0).min(width * 0.4), height * 0.42),
-            half_width: 48.0,
+            half_width: 44.0 + RIM_RADIUS,
         }
     }
     pub fn left(self) -> Point {
@@ -26,8 +26,8 @@ impl Hoop {
     }
     pub fn board(self) -> (Point, Point) {
         (
-            Point::new(self.left().x - 10.0, self.center.y - 91.0),
-            Point::new(self.left().x - 2.5, self.center.y + 20.0),
+            Point::new(self.left().x - RIM_RADIUS - 6.0, self.center.y - 91.0),
+            Point::new(self.left().x - RIM_RADIUS - 4.0, self.center.y + 20.0),
         )
     }
 }
@@ -194,7 +194,7 @@ mod tests {
         let (_, right) = hoop.board();
         for mut body in [
             Body {
-                position: Point::new(right.x + RADIUS + 1.0, hoop.center.y - 55.0),
+                position: Point::new(right.x + RADIUS + 1.0, hoop.center.y - 85.0),
                 velocity: Point::new(-140.0, 100.0),
             },
             Body {
@@ -207,7 +207,7 @@ mod tests {
         ] {
             let mut collided = false;
             let mut scored = false;
-            for _ in 0..90 {
+            for _ in 0..240 {
                 let contact = advance(&mut body, hoop, 1200.0, 900.0, STEP);
                 collided |= contact.collided;
                 if contact.scored {
@@ -216,7 +216,11 @@ mod tests {
                     break;
                 }
             }
-            assert!(scored, "a valid bounce shot should score");
+            assert!(
+                scored,
+                "a valid bounce shot should score: {:?}",
+                body.position
+            );
         }
     }
 

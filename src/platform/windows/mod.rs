@@ -6,7 +6,6 @@ mod files;
 pub use files::{data_file, write_file};
 mod instance;
 pub use instance::{Instance, notify_existing};
-mod images;
 mod input;
 mod locale;
 mod moving_sprites;
@@ -1678,10 +1677,6 @@ pub fn export_scene_preview(primitives: &[Primitive], dots: &[Dot]) {
     surface.scene(primitives, 1.0, Point::default());
     surface.overlay_dots(dots, 1.0, 0, 0);
     surface.save_bmp("target/game-preview.bmp").unwrap();
-}
-
-pub fn decode_image(bytes: &[u8]) -> Result<Icon> {
-    images::decode(bytes)
 }
 
 impl Platform {

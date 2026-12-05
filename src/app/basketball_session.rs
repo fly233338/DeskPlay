@@ -1,14 +1,13 @@
 use crate::{
     games::basketball,
-    platform::windows::{Platform, decode_image},
-    shared::{Dot, Icon, Primitive, settings::Settings},
+    platform::windows::Platform,
+    shared::{Dot, Icon, settings::Settings},
 };
 use std::sync::Arc;
 
-/// Basketball-only images and caches live exactly as long as this game session.
+/// Basketball-only buffers and caches live exactly as long as this game session.
 pub(super) struct BasketballSession {
     pub game: basketball::Game,
-    artwork: Option<(Arc<Icon>, Arc<Icon>)>,
     dots: Vec<Dot>,
     sprite_shot: Option<u64>,
     scene_key: Option<(u32, bool)>,
@@ -17,7 +16,6 @@ impl BasketballSession {
     pub fn new(w: f32, h: f32) -> Self {
         Self {
             game: basketball::Game::new(w, h),
-            artwork: None,
             dots: vec![],
             sprite_shot: None,
             scene_key: None,
@@ -40,38 +38,14 @@ impl BasketballSession {
     ) -> windows::core::Result<()> {
         let g = &self.game;
 
-        if self.artwork.is_none() {
-            self.artwork = Some((
-                Arc::new(decode_image(include_bytes!(
-                    "../../assets/basketball/basketball.png"
-                ))?),
-                Arc::new(decode_image(include_bytes!(
-                    "../../assets/basketball/hoop.png"
-                ))?),
-            ));
-        }
-        let (ball, hoop) = self.artwork.as_ref().unwrap();
         if self.sprite_shot != Some(g.shot_id) {
-            let icon = if configuration.basketball || icons.is_empty() {
-                ball
-            } else {
-                &icons[(g.shot_id as usize - 1) % icons.len()]
-            };
-            platform.set_icon(Some(icon));
+            let icon = icons.get((g.shot_id as usize - 1) % icons.len().max(1));
+            platform.set_icon(icon.map(Arc::as_ref));
             self.sprite_shot = Some(g.shot_id);
         }
         let key = (g.score, g.feedback());
         if self.scene_key != Some(key) {
-            let mut scene = g.scenery();
-            let (at, size) = g.sprite_bounds();
-            scene.insert(
-                0,
-                Primitive::Image {
-                    at,
-                    size,
-                    image: hoop.clone(),
-                },
-            );
+            let scene = g.icon_scenery(icons);
             platform.set_scene(&scene)?;
             self.scene_key = Some(key);
         }

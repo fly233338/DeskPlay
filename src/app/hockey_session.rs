@@ -35,7 +35,7 @@ impl HockeySession {
         }
         let key = (self.game.scene_key(), language);
         if self.scene_key != Some(key) {
-            platform.set_scene(&self.game.scenery(language))?;
+            platform.set_scene(&self.game.scenery(icons, language))?;
             self.scene_key = Some(key);
         }
         platform.move_sprites(&self.game.sprite_positions())
