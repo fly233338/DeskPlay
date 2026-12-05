@@ -188,6 +188,7 @@ impl SettingOption {
 #[derive(Clone, Copy)]
 pub struct SettingsPage {
     pub title: &'static str,
+    pub help: Option<Text>,
     pub options: &'static [SettingOption],
 }
 impl SettingsPage {
@@ -255,6 +256,7 @@ mod tests {
         };
         SettingsPage {
             title: "Stack",
+            help: Some(crate::shared::language::Text::StackHelp),
             options: &[],
         }
         .reset(&mut settings);
@@ -272,6 +274,7 @@ mod tests {
         );
         let page = SettingsPage {
             title: "Snooker",
+            help: Some(crate::shared::language::Text::SnookerHelp),
             options: &[SettingOption::SnookerAim, SettingOption::SnookerPenalty],
         };
         SettingOption::SnookerAim.toggle(&mut settings);

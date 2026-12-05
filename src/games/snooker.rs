@@ -88,7 +88,7 @@ impl Game {
             target: Target::Red,
             aim_point,
             aim_dirty: false,
-            power: 0.0,
+            power: 0.5,
             tip: 0.0,
             held: [false; 6],
             held_time: 0.0,
@@ -283,6 +283,7 @@ impl Game {
             return false;
         }
         let power = (self.power + delta as f32 / 120.0 * 0.05).clamp(0.0, 1.0);
+        self.hud_dirty |= power != self.power;
         self.aim_dirty |= power != self.power;
         self.power = power;
         false
@@ -573,6 +574,21 @@ impl Game {
             color: 0xffcf744a,
             width: 0.0,
         });
+        let start = Point::new(demo.x - 25.0, demo.y + 32.0);
+        out.push(Primitive::Line {
+            from: start,
+            to: Point::new(start.x + 50.0, start.y),
+            color: 0xff555962,
+            width: 4.0,
+        });
+        if self.power > 0.0 {
+            out.push(Primitive::Line {
+                from: start,
+                to: Point::new(start.x + 50.0 * self.power, start.y),
+                color: 0xfff1ce83,
+                width: 4.0,
+            });
+        }
         out
     }
     pub fn objects(&self, icons: &[Arc<Icon>], _language: Language) -> Vec<Primitive> {
@@ -593,10 +609,7 @@ impl Game {
             }
         }
         if !self.moving() && self.target != Target::Done {
-            if self.aim_line {
-                self.preview(&mut out);
-            }
-            let p = self.aim_point;
+            let p = self.preview(&mut out, self.aim_line);
             out.push(Primitive::Circle {
                 center: p,
                 radius: 3.0,
@@ -738,26 +751,26 @@ impl Game {
             path,
         }
     }
-    fn preview(&self, out: &mut Vec<Primitive>) {
+    fn preview(&self, out: &mut Vec<Primitive>, show_line: bool) -> Point {
         let mut cue = self.balls[0].clone();
         cue.v = self.velocity();
         if speed(cue.v) < 0.01 {
-            dashed(out, cue.p, self.aim_point);
-            return;
+            return cue.p;
         }
         let spin = Spin::launch(cue.v, self.tip);
-        let limit = (self.area.width().hypot(self.area.height()) * 0.85)
-            .min(1800.0)
-            .min(spin.distance_bound(cue.v));
+        let limit = spin.distance_bound(cue.v);
         let branch_limit = (self.area.width() * 0.30).min(400.0);
         let draw = |out: &mut Vec<Primitive>, leg: &Leg| {
-            for points in leg.path.windows(2) {
-                dashed(out, points[0], points[1]);
+            if show_line {
+                for points in leg.path.windows(2) {
+                    dashed(out, points[0], points[1]);
+                }
             }
         };
         let first = self.predict_leg(cue, 0, limit, None, spin);
+        let endpoint = first.end.p;
         draw(out, &first);
-        if first.contact {
+        if show_line && first.contact {
             let next = self.predict_leg(
                 first.end.clone(),
                 0,
@@ -777,6 +790,7 @@ impl Game {
                 draw(out, &end);
             }
         }
+        endpoint
     }
 }
 fn dashed(out: &mut Vec<Primitive>, from: Point, to: Point) {
@@ -807,6 +821,12 @@ mod tests {
     use super::*;
     #[test]
     fn wheel_and_mouse_keyboard_aim_preserve_shoot_undo_and_tip_controls() {
+        let mut default_game = Game::new(1280.0, 720.0);
+        let mut guide = vec![];
+        let endpoint = default_game.preview(&mut guide, true);
+        assert!(endpoint.distance(default_game.balls[0].p) > 0.1 && !guide.is_empty());
+        default_game.key(GameKey::Space, true);
+        assert!(default_game.moving());
         let mut g = Game::new(1280.0, 720.0);
         g.score = 8;
         g.aim(Point::new(900.0, 350.0));
@@ -816,11 +836,11 @@ mod tests {
         assert_eq!(g.aim_point, Point::new(899.75, 350.0));
         let point = g.aim_point;
         g.wheel(60);
-        assert!((g.power - 0.025).abs() < 0.00001);
+        assert!((g.power - 0.525).abs() < 0.00001);
         g.wheel(60);
-        assert!((g.power - 0.05).abs() < 0.00001);
+        assert!((g.power - 0.55).abs() < 0.00001);
         g.wheel(-30);
-        assert!((g.power - 0.0375).abs() < 0.00001);
+        assert!((g.power - 0.5375).abs() < 0.00001);
         assert_eq!(g.aim_point, point);
         g.wheel(120000);
         assert_eq!(g.power, 1.0);
@@ -1117,10 +1137,10 @@ mod tests {
         g.balls[1] = Ball::new(Point::new(350.0, 300.0));
         g.power = 10.0 / 168.0;
         let mut short = vec![];
-        g.preview(&mut short);
+        g.preview(&mut short, true);
         g.power = 1.0;
         let mut long = vec![];
-        g.preview(&mut long);
+        g.preview(&mut long, true);
         assert!(long.len() > short.len());
         let mut body = g.balls[0].clone();
         body.v = g.velocity();
@@ -1173,21 +1193,21 @@ mod tests {
         };
         g.power = 50.0 / 168.0;
         let mut low = vec![];
-        g.preview(&mut low);
+        g.preview(&mut low, true);
         assert!(
             endpoint(&low) < 810.0,
             "weak shot must not invent an impact"
         );
         g.power = 75.0 / 168.0;
         let mut medium = vec![];
-        g.preview(&mut medium);
+        g.preview(&mut medium, true);
         assert!(
             endpoint(&medium) > 850.0,
             "guide should reach the far ball and show its path"
         );
         g.power = 1.0;
         let mut high = vec![];
-        g.preview(&mut high);
+        g.preview(&mut high, true);
         assert!(
             endpoint(&high) > endpoint(&medium) + 100.0,
             "high {} medium {}",
@@ -1198,6 +1218,12 @@ mod tests {
     }
     #[test]
     fn placement_preserves_rules_and_edge_aim_reaches_full_power() {
+        let mut default_game = Game::new(1280.0, 720.0);
+        let mut guide = vec![];
+        let endpoint = default_game.preview(&mut guide, true);
+        assert!(endpoint.distance(default_game.balls[0].p) > 0.1 && !guide.is_empty());
+        default_game.key(GameKey::Space, true);
+        assert!(default_game.moving());
         let mut g = Game::new(1280.0, 720.0);
         g.score = 8;
         let target = g.target;

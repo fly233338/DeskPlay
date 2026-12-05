@@ -442,23 +442,19 @@ impl Game {
             text: language.text(Text::NextPiece).into(),
             size: 14.0,
         });
-        out.push(Primitive::Text {
-            at: Point::new(64.0, 16.0),
-            text: if self.over {
-                language.text(Text::StackOver)
-            } else if self.paused {
-                language.text(Text::StackPaused)
-            } else {
-                language.text(Text::StackControls)
-            }
-            .into(),
-            size: 14.0,
-        });
-        out.push(Primitive::Text {
-            at: Point::new(64.0, 42.0),
-            text: language.text(Text::StackRule).into(),
-            size: 13.0,
-        });
+        if self.over || self.paused {
+            out.push(Primitive::Text {
+                at: Point::new(64.0, 16.0),
+                text: language
+                    .text(if self.over {
+                        Text::StackOver
+                    } else {
+                        Text::StackPaused
+                    })
+                    .into(),
+                size: 14.0,
+            });
+        }
         out
     }
 }

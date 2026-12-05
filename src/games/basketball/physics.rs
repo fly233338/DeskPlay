@@ -26,7 +26,7 @@ impl Hoop {
     }
     pub fn board(self) -> (Point, Point) {
         (
-            Point::new(self.left().x - RIM_RADIUS - 6.0, self.center.y - 91.0),
+            Point::new(self.left().x - RIM_RADIUS - 28.0, self.center.y - 76.0),
             Point::new(self.left().x - RIM_RADIUS - 4.0, self.center.y + 20.0),
         )
     }

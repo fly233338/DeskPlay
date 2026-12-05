@@ -6,9 +6,9 @@ See [desktop controls](../desktop_controls.md) for the tray, settings and curren
 
 - Play or the configurable Ctrl+Alt+Z shortcut shows the desktop and enters the game. Drag backward from the current icon to throw;
   right-click cancels aiming, Esc hides, and R clears the score and starts a new ball.
-- A fixed hoop sits on the left at 42% of work-area height. Two 32 DIP desktop icons
+- The hoop and launch point randomize after every completed throw, within a reachable region. Two 32 DIP desktop icons
   represent its colliders, with 120 DIP center spacing and an 88 DIP clear opening.
-  The ball diameter stays 48 DIP. A thin backboard line shows the board collider; no net is drawn.
+  The ball diameter stays 48 DIP. Four 24 DIP icons form the 24 by 96 DIP backboard collider; no net is drawn.
   Real desktop items never participate in collisions.
 - Gravity, drag gain and maximum speed retain the prototype values: 800 DIP/s², 5 and
   900 DIP/s. Simulation uses 120 Hz steps and subdivides fast displacements to avoid tunneling.
@@ -91,4 +91,4 @@ Offline previews are under target/ and are not shipped or committed.
 
 ## Manual placement
 
-The waiting ball participates in shared virtual-icon placement: double-click, hold the second press and drag, then release. The new location becomes this ball's throw origin without clearing score or launching a shot. The ball stays inside the work area and outside the rim/backboard colliders. An interrupted drag returns to its original location. Flight disables placement; normal completed shots still choose the next random origin. The hoop and real desktop item positions are unchanged.
+The waiting ball participates in shared virtual-icon placement: double-click, hold the second press and drag, then release. The new location becomes this ball's throw origin without clearing score or launching a shot. The ball stays inside the work area and outside the rim/backboard colliders. An interrupted drag returns to its original location. Flight disables placement; normal completed shots still choose the next random origin. Placement does not move the hoop or any real desktop item. Cancelling or pausing preserves the current hoop.

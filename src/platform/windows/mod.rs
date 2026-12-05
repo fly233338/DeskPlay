@@ -815,6 +815,7 @@ impl Platform {
                 configuration,
                 settings_page: SettingsPage {
                     title: "Settings",
+                    help: None,
                     options: &[],
                 },
                 area_inset: 16.0,

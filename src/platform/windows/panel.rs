@@ -411,7 +411,8 @@ fn content(dc: HDC, scale: f32) {
         }
     });
 }
-thread_local! { static SETTINGS_PAGE: std::cell::Cell<crate::shared::settings::SettingsPage> = const { std::cell::Cell::new(crate::shared::settings::SettingsPage{title:"Settings",options:&[]}) }; }
+thread_local! { static SETTINGS_PAGE: std::cell::Cell<crate::shared::settings::SettingsPage> = const { std::cell::Cell::new(crate::shared::settings::SettingsPage{title:"Settings",
+help: None,options:&[]}) }; }
 pub fn set_settings_page(page: crate::shared::settings::SettingsPage) {
     SETTINGS_PAGE.with(|p| p.set(page));
 }
@@ -659,14 +660,17 @@ fn export_panel_preview() {
                 None,
                 Some(SettingsPage {
                     title: "Basketball",
+                    help: Some(crate::shared::language::Text::BasketballHelp),
                     options: &[BasketballAim],
                 }),
                 Some(SettingsPage {
                     title: "Stack",
+                    help: Some(crate::shared::language::Text::StackHelp),
                     options: &[],
                 }),
                 Some(SettingsPage {
                     title: "Hotkey",
+                    help: Some(crate::shared::language::Text::HockeyHelp),
                     options: &[HockeyDifficulty],
                 }),
             ] {

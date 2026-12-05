@@ -137,15 +137,15 @@ impl Game {
         )
     }
     fn radii(&self) -> (f32, f32) {
-        (12.0 * self.scale(), 32.0 * self.scale())
+        (12.0 * self.scale(), 48.0 * self.scale())
     }
     fn post_radius(&self) -> f32 {
-        12.0 * self.scale()
+        18.0 * self.scale()
     }
     fn goal(&self) -> (f32, f32) {
         (
-            self.width * 0.5 - 65.0 * self.scale() - self.post_radius(),
-            self.width * 0.5 + 65.0 * self.scale() + self.post_radius(),
+            self.width * 0.5 - 97.5 * self.scale() - self.post_radius(),
+            self.width * 0.5 + 97.5 * self.scale() + self.post_radius(),
         )
     }
     fn serve(&mut self) {
@@ -186,8 +186,8 @@ impl Game {
         let p = self.screen_to_field(p);
         if self.played >= 10 || {
             let d = sub(p, self.paddles[0]);
-            length(Point::new((d.x.abs() - 26.0 * self.scale()).max(0.0), d.y))
-                > 6.0 * self.scale() + 8.0
+            length(Point::new((d.x.abs() - 39.0 * self.scale()).max(0.0), d.y))
+                > 9.0 * self.scale() + 8.0
         } {
             return false;
         }
@@ -230,9 +230,9 @@ impl Game {
         Point::new(
             p.x.clamp(l + radius, r - radius),
             if side == 0 {
-                p.y.clamp(mid + 6.0 * self.scale(), b - 6.0 * self.scale())
+                p.y.clamp(mid + 9.0 * self.scale(), b - 9.0 * self.scale())
             } else {
-                p.y.clamp(t + 6.0 * self.scale(), mid - 6.0 * self.scale())
+                p.y.clamp(t + 9.0 * self.scale(), mid - 9.0 * self.scale())
             },
         )
     }
@@ -359,8 +359,8 @@ impl Game {
                 if let Some((time, n)) = sweep_paddle(
                     sub(self.puck, self.paddles[i]),
                     sub(self.velocity, v),
-                    26.0 * self.scale(),
-                    pr + 6.0 * self.scale(),
+                    39.0 * self.scale(),
+                    pr + 9.0 * self.scale(),
                     hit,
                 ) {
                     hit = time;
@@ -439,7 +439,7 @@ impl Game {
                 }
                 break;
             }
-            self.velocity = mul(self.velocity, 1.0 - 0.012 * STEP);
+            self.velocity = mul(self.velocity, (-std::f32::consts::LN_2 * STEP / 2.0).exp());
             if self.live {
                 if length(self.velocity) < 18.0 * self.scale() {
                     self.stalled += STEP;
@@ -538,22 +538,22 @@ impl Game {
         let pr = self.radii().0;
         let paddle = |side: usize, color| {
             let mut shape = vec![Primitive::Line {
-                from: Point::new(0.0, -26.0 * s),
-                to: Point::new(0.0, 26.0 * s),
+                from: Point::new(0.0, -39.0 * s),
+                to: Point::new(0.0, 39.0 * s),
                 color: if icons.is_empty() { color } else { 0x01000000 },
-                width: 12.0 * s,
+                width: 18.0 * s,
             }];
             if let Some(image) = icons.get((side + 1) % icons.len().max(1)) {
                 for i in 0..5 {
                     shape.push(Primitive::Image {
-                        at: Point::new(-6.0 * s, (-32.0 + i as f32 * 13.0) * s),
-                        size: Point::new(12.0 * s, 12.0 * s),
+                        at: Point::new(-9.0 * s, (-48.0 + i as f32 * 19.5) * s),
+                        size: Point::new(18.0 * s, 18.0 * s),
                         image: image.clone(),
                     });
                 }
                 shape.push(Primitive::Line {
-                    from: Point::new(0.0, -26.0 * s),
-                    to: Point::new(0.0, 26.0 * s),
+                    from: Point::new(0.0, -39.0 * s),
+                    to: Point::new(0.0, 39.0 * s),
                     color,
                     width: s,
                 });
@@ -624,28 +624,14 @@ impl Game {
         out.push(Primitive::Text {
             at: Point::new(64.0, 14.0),
             text: format!(
-                "{}  {}{}",
+                "{}  {}",
                 language.format(
                     Text::HockeyScore,
                     &[&self.scores[0], &self.scores[1], &(self.played + 1).min(10)]
                 ),
-                status,
-                if self.played >= 10 {
-                    format!(" · {}", language.text(Text::PlayAgain))
-                } else {
-                    String::new()
-                }
+                status
             ),
             size: 16.0,
-        });
-        out.push(Primitive::Text {
-            at: Point::new(64.0, 40.0),
-            text: format!(
-                "{} · {}",
-                language.text(Text::HockeyControls),
-                language.text(Text::Escape)
-            ),
-            size: 14.0,
         });
         out
     }
@@ -692,8 +678,8 @@ mod tests {
             for p in shape {
                 if let Primitive::Image { at, size, .. } = p {
                     count += 1;
-                    assert!(at.x >= -6.0 * g.scale() && at.x + size.x <= 6.0 * g.scale() + 0.001);
-                    assert!(at.y >= -32.0 * g.scale() && at.y + size.y <= 32.0 * g.scale() + 0.001);
+                    assert!(at.x >= -9.0 * g.scale() && at.x + size.x <= 9.0 * g.scale() + 0.001);
+                    assert!(at.y >= -48.0 * g.scale() && at.y + size.y <= 48.0 * g.scale() + 0.001);
                 }
             }
             assert_eq!(count, 5);

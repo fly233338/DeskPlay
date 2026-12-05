@@ -163,17 +163,12 @@ impl Game {
                 p.distance(c) <= self.radius * 2.3 && self.pointer.distance(c) <= self.radius * 2.3
             }) {
                 let distance = p.distance(self.pointer).min(self.radius * 2.0);
-                let limit = self.speed_limit() * 1.35;
-                let ball = self.balls.last_mut().unwrap();
-                let current = speed(ball.v);
-                if distance > 0.0 && current > 1.0 {
-                    // Arcade sweeping adds speed along actual travel, including after rebounds.
-                    // Distance-driven energy means holding still never accelerates the stone.
-                    let next = (current + distance * 0.8).min(limit).max(current);
-                    ball.v.x *= next / current;
-                    ball.v.y *= next / current;
-                    self.sweep_time = 0.14;
+                if distance > 0.0 && speed(self.balls.last().unwrap().v) > 1.0 {
+                    // Sweeping reduces drag; it never injects kinetic energy.
+                    self.sweep_time = 0.15;
                 }
+            } else {
+                self.sweep_time = 0.0;
             }
             self.pointer = p;
             return true;
@@ -274,8 +269,14 @@ impl Game {
         self.accumulator += dt.max(0.0);
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
-            for b in &mut self.balls {
-                travel(b, FRICTION, STEP);
+            let last = self.balls.len() - 1;
+            for (i, b) in self.balls.iter_mut().enumerate() {
+                let friction = if i == last && self.sweeping && self.sweep_time > 0.0 {
+                    FRICTION * 0.45
+                } else {
+                    FRICTION
+                };
+                travel(b, friction, STEP);
                 cushion(b, self.area, self.radius);
             }
             collide(&mut self.balls, self.radius, 0.9);
@@ -293,10 +294,7 @@ impl Game {
         }
     }
     pub fn scenery(&self, language: Language) -> Vec<Primitive> {
-        let mut out = vec![label(
-            Point::new(64.0, 16.0),
-            language.text(Text::CurlingControls).into(),
-        )];
+        let mut out = vec![];
         for (scale, color) in [
             (1.0, 0x88364c62),
             (2.0 / 3.0, 0x8877797a),
@@ -425,7 +423,7 @@ mod tests {
         assert_eq!(g.total(), 5);
     }
     #[test]
-    fn rubbing_accelerates_only_with_motion_and_preserves_direction() {
+    fn rubbing_reduces_drag_without_adding_energy() {
         let mut g = Game::new(1280.0, 720.0);
         throw(&mut g, 200.0);
         let cue = g.sweep_center().unwrap();
@@ -443,11 +441,11 @@ mod tests {
             ));
         }
         let boosted = speed(g.balls[0].v);
-        assert!(boosted > initial * 1.5);
-        assert!(boosted <= g.speed_limit() * 1.35 + 0.01);
+        assert_eq!(boosted, initial);
+
         assert_eq!(g.balls[0].v.y, 0.0);
         g.update(STEP);
-        assert!(speed(g.balls[0].v) < boosted);
+        assert!((speed(g.balls[0].v) - (boosted - FRICTION * 0.45 * STEP)).abs() < 0.001);
         g.release();
         let released = speed(g.balls[0].v);
         g.aim(cue);
@@ -457,12 +455,17 @@ mod tests {
         let cue = g.sweep_center().unwrap();
         assert!(g.begin(cue));
         g.aim(Point::new(cue.x + 8.0, cue.y));
-        assert!(g.balls[0].v.x < -100.0);
+        assert_eq!(g.balls[0].v.x, -100.0);
         assert!((g.balls[0].v.y / g.balls[0].v.x + 0.5).abs() < 0.001);
         g.cancel();
         let velocity = g.balls[0].v;
         g.aim(cue);
         assert_eq!(g.balls[0].v, velocity);
+        g.balls[0].v = Point::default();
+        g.sweeping = true;
+        g.aim(cue);
+        assert_eq!(g.balls[0].v, Point::default());
+        assert!(g.sweep_center().is_none());
     }
     #[test]
     fn sweep_requires_movement_in_front() {

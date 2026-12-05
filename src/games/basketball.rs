@@ -68,6 +68,12 @@ impl Game {
         ((z ^ (z >> 31)) >> 40) as f32 / 16_777_216.0
     }
     fn next_ball(&mut self) {
+        let left = 110.0_f32.min(self.width * 0.2);
+        let right = (self.width * 0.48).min(self.width - 460.0).max(left);
+        self.hoop.center = Point::new(
+            left + (right - left) * self.random_unit(),
+            150.0 + (self.height - 290.0).max(0.0) * self.random_unit(),
+        );
         let far = (self.hoop.center.x
             + (self.width * 0.75).min(0.85 * MAX_SPEED * MAX_SPEED / GRAVITY))
         .min(self.width - RADIUS - 180.0 - 16.0);
@@ -276,13 +282,25 @@ impl Game {
     }
     pub fn icon_scenery(&self, icons: &[std::sync::Arc<crate::shared::Icon>]) -> Vec<Primitive> {
         let mut scene = self.scenery();
-        let (from, to) = self.hoop.board();
-        scene.push(Primitive::Line {
-            from,
-            to,
-            color: 0x88535a60,
-            width: 2.0,
-        });
+        let (min, max) = self.hoop.board();
+        let size = max.x - min.x;
+        for row in 0..4 {
+            let at = Point::new(min.x, min.y + row as f32 * size);
+            if let Some(image) = icons.get(2 % icons.len().max(1)) {
+                scene.push(Primitive::Image {
+                    at,
+                    size: Point::new(size, size),
+                    image: image.clone(),
+                });
+            } else {
+                scene.push(Primitive::Line {
+                    from: Point::new(at.x + size / 2.0, at.y + size / 2.0),
+                    to: Point::new(at.x + size / 2.0, at.y + size / 2.0 + 0.01),
+                    color: 0xffaab3bd,
+                    width: size,
+                });
+            }
+        }
         for (i, center) in [self.hoop.left(), self.hoop.right()]
             .into_iter()
             .enumerate()
@@ -322,7 +340,9 @@ mod tests {
         let centers: Vec<_> = scene
             .iter()
             .filter_map(|item| {
-                if let Primitive::Image { at, size, .. } = item {
+                if let Primitive::Image { at, size, .. } = item
+                    && (size.x - physics::RIM_RADIUS * 2.0).abs() < 0.001
+                {
                     assert_eq!(
                         *size,
                         Point::new(physics::RIM_RADIUS * 2.0, physics::RIM_RADIUS * 2.0)

@@ -504,7 +504,7 @@ fn native_lifecycle_and_measurements() {
 #[test]
 #[ignore = "Offscreen native rendering benchmark and keyboard routing"]
 fn new_games_render_and_input_measurements() {
-    use crate::games::{blocks, bowling, goal_hockey};
+    use crate::games::{blocks, goal_hockey, slingshot};
     use std::sync::Arc;
     let mut platform = Platform::create(false).unwrap();
     let pixel_width = platform.area.rect.right - platform.area.rect.left;
@@ -523,12 +523,12 @@ fn new_games_render_and_input_measurements() {
     });
     let icons = vec![image.clone()];
     let mut blocks = blocks::Game::new(w, h);
-    let mut bowling = bowling::Game::new(w, h);
+    let mut slingshot = slingshot::Game::new(w, h);
     let mut hockey = goal_hockey::Game::new(w, h);
     for game in 0..3 {
         let scene = match game {
             0 => blocks.scenery(Language::English),
-            1 => bowling.scenery(Language::English),
+            1 => slingshot.scenery(Language::English),
             _ => hockey.scenery(&icons, Language::English),
         };
         platform.set_scene(&scene).unwrap();
@@ -541,8 +541,8 @@ fn new_games_render_and_input_measurements() {
                     blocks.objects(&icons, Language::English)
                 }
                 1 => {
-                    bowling.update(1.0 / 60.0);
-                    bowling.objects(&icons, Language::English)
+                    slingshot.update(1.0 / 60.0);
+                    slingshot.objects(&icons, Language::English)
                 }
                 _ => {
                     hockey.update(1.0 / 60.0);
@@ -669,10 +669,20 @@ fn localized_panel_animation_and_settings() {
     assert!(platform.save_settings(candidate, || Ok(())));
     platform.settings_page(SettingsPage {
         title: "Stack",
+        help: Some(crate::shared::language::Text::StackHelp),
         options: &[],
     });
     platform.open_settings();
     let form = platform.settings_window.as_mut().unwrap();
+    unsafe {
+        let help = GetDlgItem(Some(form.window.0), 18).unwrap();
+        let style = GetWindowLongW(help, GWL_STYLE) as u32;
+        assert_ne!(style & ES_READONLY as u32, 0);
+        assert_ne!(style & WS_VSCROLL.0, 0);
+        let mut text = [0u16; 2048];
+        let count = GetWindowTextW(help, &mut text) as usize;
+        assert!(String::from_utf16_lossy(&text[..count]).contains("Complete rows"));
+    }
     form.cycle_language();
     // Draft language is not applied until a successful save.
     assert_eq!(platform.language(), Language::English);

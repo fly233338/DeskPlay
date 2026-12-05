@@ -6,6 +6,9 @@ use crate::shared::{
 use windows::{
     Win32::{
         Foundation::*,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
     },
@@ -15,11 +18,39 @@ pub const WIDTH: f32 = 360.0;
 pub fn option_y(index: usize) -> f32 {
     214.0 + index as f32 * 68.0
 }
-pub fn footer_y(page: SettingsPage) -> f32 {
-    option_y(page.options.len()) + 32.0
+thread_local! {static MAX_HEIGHT: std::cell::Cell<f32> = const {std::cell::Cell::new(700.0)};}
+pub fn help_y(page: SettingsPage) -> f32 {
+    option_y(page.options.len()) + 8.0
 }
 pub fn height(page: SettingsPage) -> f32 {
-    footer_y(page) + 56.0
+    (help_y(page) + 288.0).min(MAX_HEIGHT.with(|h| h.get()))
+}
+pub fn footer_y(page: SettingsPage) -> f32 {
+    height(page) - 56.0
+}
+fn help_height(page: SettingsPage) -> f32 {
+    (footer_y(page) - help_y(page) - 36.0).max(24.0)
+}
+fn work_area(hwnd: HWND, scale: f32) -> RECT {
+    // SAFETY: initialized MONITORINFO is borrowed only for the synchronous call.
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            MAX_HEIGHT
+                .with(|h| h.set((info.rcWork.bottom - info.rcWork.top) as f32 / scale - 24.0));
+            info.rcWork
+        } else {
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
+        }
+    }
 }
 pub fn controls(page: SettingsPage) -> Vec<(i32, f32, f32, f32, f32)> {
     let mut items = vec![
@@ -42,6 +73,7 @@ pub struct SettingsWindow {
     language: HWND,
     options: Vec<HWND>,
     status: HWND,
+    help: HWND,
     _font: panel::Font,
 }
 impl SettingsWindow {
@@ -56,6 +88,15 @@ impl SettingsWindow {
                 bounds.left = 120;
                 bounds.top = 120;
             }
+            let work = work_area(control, scale);
+            bounds.left = bounds.left.clamp(
+                work.left,
+                (work.right - (WIDTH * scale) as i32).max(work.left),
+            );
+            bounds.top = bounds.top.clamp(
+                work.top,
+                (work.bottom - (height(page) * scale) as i32).max(work.top),
+            );
             bounds.right = bounds.left + (WIDTH * scale) as i32;
             bounds.bottom = bounds.top + (height(page) * scale) as i32;
             let window = create_window(
@@ -93,9 +134,33 @@ impl SettingsWindow {
                 Some(GetModuleHandleW(None)?.into()),
                 None,
             )?;
+            let help = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_VSCROLL
+                    | WS_TABSTOP
+                    | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32),
+                (20.0 * scale) as i32,
+                (help_y(page) * scale) as i32,
+                (320.0 * scale) as i32,
+                (help_height(page) * scale) as i32,
+                Some(window.0),
+                Some(HMENU(18_usize as *mut _)),
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )?;
             let font = panel::Font::status(scale)?;
             SendMessageW(
                 status,
+                WM_SETFONT,
+                Some(WPARAM(font.0.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            SendMessageW(
+                help,
                 WM_SETFONT,
                 Some(WPARAM(font.0.0 as usize)),
                 Some(LPARAM(1)),
@@ -108,6 +173,7 @@ impl SettingsWindow {
                 language,
                 options,
                 status,
+                help,
                 _font: font,
             };
             form.update();
@@ -124,6 +190,16 @@ impl SettingsWindow {
         );
         set_text(self.shortcut, &self.draft.shortcut.label());
         set_text(self.language, self.draft.language.label(language));
+        let copy = if let Some(key) = self.page.help {
+            format!(
+                "{}\r\n\r\n{}",
+                language.text(key),
+                language.text(Text::CommonHelp)
+            )
+        } else {
+            language.text(Text::CommonHelp).into()
+        };
+        set_text(self.help, &copy);
         for (option, &hwnd) in self.page.options.iter().zip(&self.options) {
             set_text(hwnd, option.value(self.draft, language));
         }
@@ -169,7 +245,24 @@ impl SettingsWindow {
     pub fn reflow(&mut self) -> Result<()> {
         unsafe {
             let scale = GetDpiForWindow(self.window.0) as f32 / 96.0;
+            work_area(self.window.0, scale);
             panel::round_size(self.window.0, scale, WIDTH, height(self.page))?;
+            let r = panel::rect(
+                scale,
+                20.0,
+                help_y(self.page),
+                320.0,
+                help_height(self.page),
+            );
+            SetWindowPos(
+                self.help,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )?;
             for (id, x, y, w, h) in controls(self.page) {
                 if let Ok(child) = GetDlgItem(Some(self.window.0), id) {
                     let r = panel::rect(scale, x, y, w, h);
@@ -197,6 +290,12 @@ impl SettingsWindow {
             let font = panel::Font::status(scale)?;
             SendMessageW(
                 self.status,
+                WM_SETFONT,
+                Some(WPARAM(font.0.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            SendMessageW(
+                self.help,
                 WM_SETFONT,
                 Some(WPARAM(font.0.0 as usize)),
                 Some(LPARAM(1)),

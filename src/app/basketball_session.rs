@@ -10,7 +10,7 @@ pub(super) struct BasketballSession {
     pub game: basketball::Game,
     dots: Vec<Dot>,
     sprite_shot: Option<u64>,
-    scene_key: Option<(u32, bool)>,
+    scene_key: Option<(u64, u32, bool)>,
 }
 impl BasketballSession {
     pub fn new(w: f32, h: f32) -> Self {
@@ -43,7 +43,7 @@ impl BasketballSession {
             platform.set_icon(icon.map(Arc::as_ref));
             self.sprite_shot = Some(g.shot_id);
         }
-        let key = (g.score, g.feedback());
+        let key = (g.shot_id, g.score, g.feedback());
         if self.scene_key != Some(key) {
             let scene = g.icon_scenery(icons);
             platform.set_scene(&scene)?;
